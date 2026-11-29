@@ -1,0 +1,24 @@
+name: Cache Warm
+
+# Deja al día el catálogo de Contífico y las ventas de hoy y de ayer para que
+# Cocina y el reporte de Operaciones no esperen a Contífico (~17-45 s).
+
+on:
+    schedule:
+        # Cada 30 min, de 07:00 a 22:30 Ecuador (12:00–03:30 UTC)
+        - cron: "*/30 0-3,12-23 * * *"
+    workflow_dispatch:
+
+jobs:
+    warm:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Precalentar caché
+              run: |
+                  RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.API_BASE_URL }}/api/pos/cache/warm" \
+                      -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+                      --max-time 280)
+                  HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+                  echo "HTTP Status: $HTTP_CODE"
+                  echo "Respuesta: $(echo "$RESPONSE" | head -n -1)"
+                  if [ "$HTTP_CODE" != "200" ]; then exit 1; fi

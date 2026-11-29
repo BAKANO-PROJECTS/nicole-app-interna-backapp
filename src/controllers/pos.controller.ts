@@ -275,6 +275,31 @@ export async function getRestockDailySales(req: Request, res: Response): Promise
  * Reporte del Jefe de Operaciones: Contífico vs datos internos por sucursal
  * (vendido, venta según cierre, bajas con motivos y descuadres).
  */
+/**
+ * POST /api/pos/cache/warm (Bearer CRON_SECRET) — GitHub Actions (cache-warm.yml) cada 30 min:
+ * baja catálogo y ventas de hoy y de ayer para que Cocina y Operaciones no esperen a Contífico.
+ */
+export async function warmCache(req: Request, res: Response): Promise<void> {
+  const cronSecret = process.env.CRON_SECRET;
+  const authHeader = String(req.headers["authorization"] || "");
+  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
+    res.status(HttpStatusCode.Unauthorized).send({ message: "Unauthorized." });
+    return;
+  }
+  const start = Date.now();
+  try {
+    const today = getOperationalDateStr();
+    const y = new Date(`${today}T12:00:00Z`);
+    y.setUTCDate(y.getUTCDate() - 1);
+    const result = await posRestockService.warmCaches([today, y.toISOString().split("T")[0]]);
+    console.log("[cache-warm]", { ...result, ms: Date.now() - start });
+    res.status(HttpStatusCode.Ok).send({ ...result, ms: Date.now() - start });
+  } catch (error: any) {
+    console.error("[cache-warm] falló:", error?.message || error);
+    res.status(HttpStatusCode.BadGateway).send({ message: "No se pudo precalentar", error: error?.message });
+  }
+}
+
 export async function getOperationsReport(req: Request, res: Response): Promise<void> {
   try {
     const date = (req.query.date as string) || new Date(Date.now() - 5 * 3600000).toISOString().split("T")[0];
