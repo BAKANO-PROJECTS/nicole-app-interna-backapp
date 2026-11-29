@@ -202,6 +202,15 @@ export class ProductionService {
       baseMatch.contificoSource = source;
     }
 
+    // Cocina no muestra pedidos ya entregados ni reposiciones de islas (Restock) de hace
+    // más de 2 días: nadie las marca como producidas y llenaban "ATRASADO" con ~20.000 u
+    // que ya no se van a hacer (27/11/2026). No se borra nada: solo se dejan de listar.
+    const restockCutoffDate = new Date(ecNow);
+    restockCutoffDate.setDate(restockCutoffDate.getDate() - 2);
+    const { startDate: restockCutoff } = getECDateRange(toDayStr(restockCutoffDate), false);
+    baseMatch.status = { $ne: "DELIVERED" };
+    baseMatch.$nor = [{ salesChannel: "Restock", deliveryDate: { $lt: restockCutoff } }];
+
     if (bucket) {
       // Apply Date Filter based on bucket
       // We assume stored deliveryDate is UTC correct or we compare strings?
