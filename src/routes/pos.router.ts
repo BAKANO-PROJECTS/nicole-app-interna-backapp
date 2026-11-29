@@ -18,10 +18,14 @@ import {
   saveInitialInventory,
   getAnomalyNotes,
   saveAnomalyNote,
+  warmCache,
 } from "../controllers/pos.controller";
 import { authMiddleware } from "../middlewares/auth.middleware";
 
 const router = express.Router();
+
+// POST /api/pos/cache/warm — cron de precalentado (CRON_SECRET, sin JWT)
+router.post("/cache/warm", warmCache);
 
 // Apply auth middleware to all POS routes
 router.use(authMiddleware);
