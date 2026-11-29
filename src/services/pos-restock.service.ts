@@ -93,7 +93,10 @@ export class POSRestockService {
         this.docsCache.set(dateStr, { at: Date.now(), byPos });
         return byPos;
       }
-      if (allowStale && age < POSRestockService.SALES_MAX_STALE_MS) stale = this.deserializeByPos(doc!.byPos);
+      // Un día cerrado bajado después del cierre (06:00 EC del día siguiente) ya está completo.
+      const cierre = new Date(`${dateStr}T11:00:00Z`).getTime() + 24 * 3600 * 1000;
+      const completo = !jornadaAbierta && !!doc?.fetchedAt && new Date(doc.fetchedAt).getTime() >= cierre;
+      if (allowStale && (completo || age < POSRestockService.SALES_MAX_STALE_MS)) stale = this.deserializeByPos(doc!.byPos);
     } catch (err: any) {
       console.warn(`⚠️ [POS] Caché Mongo de ventas ilegible (${dateStr}): ${err?.message || err}`);
     }
@@ -104,7 +107,7 @@ export class POSRestockService {
       pending = this.loadDaySalesByPos(dateStr).finally(() => this.salesInflight.delete(dateStr));
       this.salesInflight.set(dateStr, pending);
     }
-    // Reporte de Operaciones: responde lo guardado (≤ 30 min) y refresca por detrás,
+    // Reporte de Operaciones: responde lo guardado (hoy ≤ 45 min; día cerrado, si se bajó tras el cierre) y refresca por detrás,
     // así nadie espera los ~15 s de Contífico. El formulario de cierre sigue pidiendo fresco.
     // shortcut: el refresco corre tras la respuesta; si Vercel congela la instancia, lo termina la siguiente visita.
     if (stale) {
@@ -115,7 +118,21 @@ export class POSRestockService {
   }
 
   private salesInflight = new Map<string, Promise<Map<string, PosSalesAgg>>>();
-  private static readonly SALES_MAX_STALE_MS = 30 * 60 * 1000;
+  private static readonly SALES_MAX_STALE_MS = 45 * 60 * 1000; // el cron de precalentado corre cada 30 min
+
+  /** Cron de precalentado: deja al día catálogo, puntos de emisión y ventas de los días dados. */
+  async warmCaches(days: string[]) {
+    const nicole = new ContificoService("nicole");
+    const [productos, categorias, puntos, productosSucree] = await Promise.all([
+      nicole.getCachedProducts(2000, true),
+      nicole.getCachedCategories(true),
+      this.getPuntosEmisionCached(),
+      new ContificoService("sucree").getCachedProducts(2000, true).catch(() => []), // histórico e inventario de Sucree
+    ]);
+    const ventas: Record<string, number> = {};
+    for (const d of days) ventas[d] = (await this.getDaySalesByPos(d)).size; // puntos de emisión con ventas
+    return { productos: productos.length, productosSucree: productosSucree.length, categorias: categorias.length, puntos: puntos.length, ventas };
+  }
 
   private async loadDaySalesByPos(dateStr: string): Promise<Map<string, PosSalesAgg>> {
     const cacheCol = mongoose.connection.collection("contifico_sales_cache");

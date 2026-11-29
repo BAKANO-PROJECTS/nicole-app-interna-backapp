@@ -20,15 +20,16 @@ import CustomError from "../errors/customError.error";
 // cada `new ContificoService()` y casi todos los servicios crean uno por llamada,
 // así que la pantalla de cocina y Operaciones lo bajaban en CADA carga.
 // Ahora: memoria del proceso + Mongo (sobrevive al arranque en frío de Vercel).
-// Pasada 1 h se responde con lo guardado y se refresca por detrás; pasadas 6 h
+// Pasada 1 h se responde con lo guardado y se refresca por detrás; pasados 7 días
 // se espera a Contífico. Si Contífico falla, se sirve lo último guardado.
+// El catálogo casi no cambia y el cron de precalentado (cache-warm.yml) lo renueva cada 30 min.
 const CATALOG_FRESH_MS = 3600 * 1000;
-const CATALOG_MAX_STALE_MS = 6 * 3600 * 1000;
+const CATALOG_MAX_STALE_MS = 7 * 24 * 3600 * 1000;
 const catalogMem = new Map<string, { at: number; data: any[] }>();
 const catalogInflight = new Map<string, Promise<any[]>>();
 const catalogCol = () => mongoose.connection.collection<{ _id: string; at: Date; data: any[] }>("contifico_catalog_cache");
 
-export async function cachedCatalog(key: string, load: () => Promise<any>): Promise<any[]> {
+export async function cachedCatalog(key: string, load: () => Promise<any>, waitForFresh = false): Promise<any[]> {
   let hit = catalogMem.get(key);
   if (hit && Date.now() - hit.at < CATALOG_FRESH_MS) return hit.data;
 
@@ -60,7 +61,7 @@ export async function cachedCatalog(key: string, load: () => Promise<any>): Prom
     catalogInflight.set(key, refresh);
   }
 
-  if (hit && age < CATALOG_MAX_STALE_MS) {
+  if (hit && age < CATALOG_MAX_STALE_MS && !waitForFresh) {
     refresh.catch(() => {}); // se refresca por detrás; el error ya quedó en el log de getProducts
     return hit.data;
   }
@@ -144,13 +145,13 @@ export class ContificoService {
   private posIdResolved: boolean = false;
 
   /** Catálogo completo de la cuenta (caché compartido, ver `cachedCatalog`). */
-  async getCachedProducts(result_size: number = 2000) {
-    return cachedCatalog(`${this.source}:productos`, () => this.getProducts({ result_size }));
+  async getCachedProducts(result_size: number = 2000, waitForFresh = false) {
+    return cachedCatalog(`${this.source}:productos`, () => this.getProducts({ result_size }), waitForFresh);
   }
 
   /** Categorías de la cuenta (caché compartido, ver `cachedCatalog`). */
-  async getCachedCategories() {
-    return cachedCatalog(`${this.source}:categorias`, () => this.getCategories());
+  async getCachedCategories(waitForFresh = false) {
+    return cachedCatalog(`${this.source}:categorias`, () => this.getCategories(), waitForFresh);
   }
 
   /**
