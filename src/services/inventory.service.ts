@@ -130,11 +130,19 @@ export class InventoryService {
    * Productos del bloque "Producto terminado" en una lista plana: es lo que ofrece y acepta el
    * Ingreso de producción. Mismo catálogo que la toma de inventario, así siempre coinciden.
    */
-  async productionCatalog(companyRaw: unknown): Promise<Array<{ code: string; name: string; category: string }>> {
+  async productionCatalog(
+    companyRaw: unknown,
+    opts: { onlyActive?: boolean } = {}
+  ): Promise<Array<{ code: string; name: string; category: string }>> {
     const catalog = await this.getCatalog(companyRaw);
     const pt = catalog.blocks.find((b) => b.key === "pt");
+    // Lista maestra P1d: lo desactivado deja de OFRECERSE (tablet), pero se sigue aceptando al validar o
+    // corregir fichas que ya lo tienen. Por eso solo se filtra cuando se pide.
+    const inactive = new Set(catalog.productMeta.filter((m) => !m.active).map((m) => keyOf(m.code)));
     return (pt?.categories || []).flatMap((cat: any) =>
-      (cat.products || []).map((p: any) => ({ code: p.code, name: p.name, category: cat.name }))
+      (cat.products || [])
+        .filter((p: any) => !opts.onlyActive || !inactive.has(keyOf(p.code)))
+        .map((p: any) => ({ code: p.code, name: p.name, category: cat.name }))
     );
   }
 
@@ -144,11 +152,20 @@ export class InventoryService {
    */
   private async codesMissingInContifico(company: InventoryCompany, codes: string[]): Promise<string[] | null> {
     if (!codes.length) return [];
+    const missingIn = (products: any[]) => {
+      const known = new Set(products.map((p) => keyOf(String(p?.codigo || ""))).filter(Boolean));
+      return codes.filter((c) => !known.has(keyOf(c)));
+    };
     try {
       const products: any[] = (await this.contifico[company].getCachedProducts()) || [];
       if (!products.length) return null;
-      const known = new Set(products.map((p) => keyOf(String(p?.codigo || ""))).filter(Boolean));
-      return codes.filter((c) => !known.has(keyOf(c)));
+      const missing = missingIn(products);
+      if (!missing.length) return missing;
+      // La copia del catálogo puede tener hasta 1 h: un producto recién creado en Contífico
+      // todavía no está. Antes de rechazar, se pregunta a Contífico en ese momento (y la copia
+      // queda renovada para el resto de la app).
+      const fresh: any[] = (await this.contifico[company].getCachedProducts(2000, true, true)) || [];
+      return fresh.length ? missingIn(fresh) : missing;
     } catch {
       return null;
     }
