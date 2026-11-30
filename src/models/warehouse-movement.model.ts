@@ -17,6 +17,7 @@ export interface IWarehouseMovement extends Document {
   invoiceDueDate?: Date;
   isPaid?: boolean;
   batchId?: string;
+  company?: "nicole" | "sucree"; // For OUT desde Bodega → empresa que recibe (nicole = La Finestra, sucree = Sucrenda)
   expiryDate?: Date; // For IN — fecha de caducidad del lote recibido
   // Sincronización con Contífico (movimiento-inventario)
   contificoMovementId?: string;
@@ -86,6 +87,7 @@ const WarehouseMovementSchema = new Schema<IWarehouseMovement>(
     invoiceDueDate: { type: Date },
     isPaid:         { type: Boolean, default: false },
     batchId:        { type: String, trim: true, index: true },
+    company:        { type: String, enum: ["nicole", "sucree"], index: true },
     expiryDate:     { type: Date, index: true },
     contificoMovementId: { type: String, trim: true },
     contificoSyncStatus: { type: String, enum: ["SYNCED", "ERROR", "SKIPPED"] },

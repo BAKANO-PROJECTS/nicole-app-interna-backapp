@@ -4,6 +4,7 @@ import { RawMaterialModel } from "../models/raw-material.model";
 import { Types } from "mongoose";
 import { randomUUID } from "crypto";
 import { syncMovementToContifico } from "../services/contifico-sync.service";
+import { applyIncomingCost } from "../utils/average-cost.util";
 
 interface IAuthRequest extends Request {
   user?: any;
@@ -68,6 +69,7 @@ async function createMovement(req: IAuthRequest, res: Response, next: NextFuncti
       }
       material.quantity -= quantity;
     } else if (type === "IN") {
+      applyIncomingCost(material, quantity, unitCost);
       material.quantity += quantity;
     } else {
       return res.status(400).send({ message: "Invalid movement type." });
@@ -280,6 +282,7 @@ async function createBatch(req: IAuthRequest, res: Response, next: NextFunction)
         }
         material.quantity -= quantity;
       } else if (type === "IN") {
+        applyIncomingCost(material, quantity, effectiveUnitCost);
         material.quantity += quantity;
       }
 
