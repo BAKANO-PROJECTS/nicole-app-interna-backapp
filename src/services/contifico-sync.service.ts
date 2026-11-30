@@ -33,7 +33,7 @@ async function getBodegas(source: "nicole" | "sucree"): Promise<any[]> {
   if (cached && Date.now() - cached.at < 60 * 60 * 1000) return cached.list;
 
   try {
-    const res = await fetch(`${BASE}/bodega/`, { headers: { Authorization: key } });
+    const res = await fetch(`${BASE}/bodega/`, { headers: { Authorization: key }, signal: AbortSignal.timeout(8_000) });
     const list = res.ok ? await res.json() : [];
     bodegaCache[source] = { at: Date.now(), list: Array.isArray(list) ? list : [] };
     return bodegaCache[source].list;
@@ -127,6 +127,7 @@ export async function syncMovementToContifico(params: SyncParams): Promise<void>
       method: "POST",
       headers: { Authorization: key, "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12_000), // Contífico colgado → queda ERROR en el movimiento, no cuelga la pantalla
     });
 
     if (res.status === 201 || res.status === 200) {

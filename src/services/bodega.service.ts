@@ -10,14 +10,14 @@
  *   valorizada al costo promedio (`RawMaterial.averageCost`).
  * Cierre de mes: no se borra nada; los totales salen filtrando por fecha (hora de Ecuador).
  */
-import { Types } from "mongoose";
+import mongoose, { Types } from "mongoose";
 import { randomUUID } from "crypto";
 import { WarehouseReceiptModel, WarehouseReceiptPhotoModel } from "../models/warehouse-receipt.model";
 import { WarehouseMovementModel } from "../models/warehouse-movement.model";
 import { RawMaterialModel } from "../models/raw-material.model";
 import { ProviderModel } from "../models/provider.model";
 import { syncMovementToContifico } from "./contifico-sync.service";
-import { applyIncomingCost, outgoingCost } from "../utils/average-cost.util";
+import { outgoingCost } from "../utils/average-cost.util";
 
 export type BodegaCompany = "nicole" | "sucree";
 export const BODEGA_COMPANY_LABEL: Record<BodegaCompany, string> = { nicole: "La Finestra", sucree: "Sucrenda" };
@@ -86,9 +86,84 @@ function receiptView(r: any) {
   };
 }
 
+/**
+ * Sube el stock y mezcla el costo promedio en UNA operación atómica (update con pipeline): dos ingresos o
+ * un movimiento del gerente al mismo tiempo ya no se pisan. Revisión de Diego, 30/11/2026.
+ */
+function incomingAtomic(id: Types.ObjectId, q: number, c: number, now: Date, invoiceRef: string) {
+  return RawMaterialModel.findOneAndUpdate(
+    { _id: id },
+    [
+      {
+        $set: {
+          _prevQty: { $max: [0, { $ifNull: ["$quantity", 0] }] },
+          _prevAvg: { $ifNull: ["$averageCost", { $cond: [{ $gt: [{ $ifNull: ["$cost", 0] }, 0] }, "$cost", c] }] },
+        },
+      },
+      {
+        $set: {
+          averageCost: {
+            $cond: [
+              { $gt: ["$_prevQty", 0] },
+              { $divide: [{ $add: [{ $multiply: ["$_prevQty", "$_prevAvg"] }, q * c] }, { $add: ["$_prevQty", q] }] },
+              c,
+            ],
+          },
+          quantity: { $add: [{ $ifNull: ["$quantity", 0] }, q] },
+          lastMovementDate: now,
+          lastInvoice: invoiceRef,
+        },
+      },
+      { $unset: ["_prevQty", "_prevAvg"] },
+    ],
+    { new: true }
+  ).lean();
+}
+
+/** Deshace un ingreso atómico (si la ficha falló a medias): baja la cantidad y saca ese precio del promedio. */
+function revertIncomingAtomic(id: Types.ObjectId, q: number, c: number) {
+  return RawMaterialModel.updateOne({ _id: id }, [
+    { $set: { _qty: { $ifNull: ["$quantity", 0] }, _rest: { $subtract: [{ $ifNull: ["$quantity", 0] }, q] } } },
+    {
+      $set: {
+        averageCost: {
+          $cond: [
+            { $and: [{ $gt: ["$_rest", 0] }, { $ne: ["$averageCost", null] }] },
+            { $max: [0, { $divide: [{ $subtract: [{ $multiply: ["$averageCost", "$_qty"] }, q * c] }, "$_rest"] }] },
+            "$averageCost",
+          ],
+        },
+        quantity: "$_rest",
+      },
+    },
+    { $unset: ["_qty", "_rest"] },
+  ]);
+}
+
+/**
+ * Contífico va aparte de la operación de bodega: syncMovementToContifico nunca lanza y deja el resultado en el
+ * movimiento (contificoSyncStatus). Se espera como máximo `ms` para no acercarse al corte de 60 s de Vercel.
+ */
+async function syncBounded(tasks: Array<() => Promise<void>>, ms = 15_000) {
+  const all = Promise.allSettled(tasks.map((t) => t()));
+  await Promise.race([all, new Promise((r) => setTimeout(r, ms))]);
+}
+
+/**
+ * Número de ficha con contador atómico (colección bodega_counters): varias fichas al mismo tiempo ya no
+ * chocan. Arranca desde el número más alto que ya exista (revisión de Diego, 30/11/2026).
+ */
 async function nextNumber(): Promise<number> {
   const last = await WarehouseReceiptModel.findOne({}, { number: 1 }).sort({ number: -1 }).lean();
-  return (last?.number || 0) + 1;
+  const max = last?.number || 0;
+  const res: any = await mongoose.connection
+    .collection<{ _id: string; seq: number }>("bodega_counters")
+    .findOneAndUpdate(
+      { _id: "receipt" },
+      [{ $set: { seq: { $add: [{ $max: [{ $ifNull: ["$seq", 0] }, max] }, 1] } } }],
+      { upsert: true, returnDocument: "after" }
+    );
+  return Number((res?.value ?? res)?.seq) || max + 1;
 }
 
 class BodegaService {
@@ -182,51 +257,66 @@ class BodegaService {
     if (!receipt) throw fail("No se pudo numerar la ficha. Intenta de nuevo.", 409);
 
     // Lo que llegó entra al inventario como movimientos IN (mismo formato que Bodega del gerente).
+    // Stock y promedio se suben de forma atómica. Si algo falla a medias, se deshace todo (stock, movimientos,
+    // fotos y la ficha), así bodega puede volver a ingresar la factura (revisión de Diego, 30/11/2026).
     const batchId = String(receipt._id);
-    const movements: any[] = [];
-    for (const l of lines) {
-      if (!(l.receivedQty > 0)) continue;
-      const m = byId.get(String(l.rawMaterial))!;
-      applyIncomingCost(m, l.receivedQty, l.unitCost);
-      m.quantity += l.receivedQty;
-      m.lastMovementDate = now;
-      m.lastInvoice = invoiceRef;
-      movements.push(
-        new WarehouseMovementModel({
-          type: "IN",
-          rawMaterial: m._id,
-          quantity: l.receivedQty,
-          unitCost: l.unitCost,
-          totalValue: r2(l.receivedQty * l.unitCost),
-          provider: provider._id,
-          user: who.id,
-          responsible: who.name,
-          observation: `Ficha de ingreso N° ${receipt.number}`,
-          date: now,
-          invoiceRef,
-          invoiceDueDate: noonEc(dueDay),
-          isPaid: false,
-          batchId,
-        })
+    const applied: Array<{ id: Types.ObjectId; q: number; c: number }> = [];
+    const updated = new Map<string, any>();
+    let movements: any[] = [];
+    try {
+      for (const l of lines) {
+        if (!(l.receivedQty > 0)) continue;
+        const doc = await incomingAtomic(l.rawMaterial as Types.ObjectId, l.receivedQty, l.unitCost, now, invoiceRef);
+        if (!doc) throw fail(`${l.name} ya no existe en el catálogo.`, 404);
+        applied.push({ id: l.rawMaterial as Types.ObjectId, q: l.receivedQty, c: l.unitCost });
+        updated.set(String(l.rawMaterial), doc);
+      }
+      movements = await WarehouseMovementModel.insertMany(
+        lines
+          .filter((l) => l.receivedQty > 0)
+          .map((l) => ({
+            type: "IN",
+            rawMaterial: l.rawMaterial,
+            quantity: l.receivedQty,
+            unitCost: l.unitCost,
+            totalValue: r2(l.receivedQty * l.unitCost),
+            provider: provider._id,
+            user: who.id,
+            responsible: who.name,
+            observation: `Ficha de ingreso N° ${receipt.number}`,
+            date: now,
+            invoiceRef,
+            invoiceDueDate: noonEc(dueDay),
+            isPaid: false,
+            batchId,
+          }))
       );
+      const photoDocs = [
+        ...(invoicePhoto ? [{ receipt: receipt._id, kind: "INVOICE", photo: invoicePhoto }] : []),
+        ...goods.map((photo) => ({ receipt: receipt._id, kind: "GOODS", photo })),
+      ];
+      if (photoDocs.length) await WarehouseReceiptPhotoModel.insertMany(photoDocs);
+    } catch (e: any) {
+      await Promise.allSettled(applied.map((a) => revertIncomingAtomic(a.id, a.q, a.c)));
+      await Promise.allSettled([
+        WarehouseMovementModel.deleteMany({ batchId }),
+        WarehouseReceiptPhotoModel.deleteMany({ receipt: receipt._id }),
+        WarehouseReceiptModel.deleteOne({ _id: receipt._id }),
+      ]);
+      console.error("❌ Bodega, ficha deshecha por error a medias:", e?.message || e);
+      if (e?.status) throw e;
+      throw fail("No se pudo guardar la ficha y no quedó nada a medias. Intenta de nuevo.", 500);
     }
-    await Promise.all([...movements.map((m) => m.save()), ...materials.map((m) => m.save())]);
 
-    const photoDocs = [
-      ...(invoicePhoto ? [{ receipt: receipt._id, kind: "INVOICE", photo: invoicePhoto }] : []),
-      ...goods.map((photo) => ({ receipt: receipt._id, kind: "GOODS", photo })),
-    ];
-    if (photoDocs.length) await WarehouseReceiptPhotoModel.insertMany(photoDocs);
-
-    await Promise.all(
-      movements.map((mv) => {
-        const m = byId.get(String(mv.rawMaterial))!;
+    await syncBounded(
+      movements.map((mv: any) => () => {
+        const m = updated.get(String(mv.rawMaterial));
         return syncMovementToContifico({
           movementId: mv._id,
           material: m,
           type: "IN",
           quantity: mv.quantity,
-          description: `App Nicole — Ingreso ${m.name} · Fac ${invoiceRef} · Ficha ${receipt.number}`,
+          description: `App Nicole — Ingreso ${m?.name || ""} · Fac ${invoiceRef} · Ficha ${receipt.number}`,
         });
       })
     );
@@ -310,54 +400,78 @@ class BodegaService {
       merged.set(id, (merged.get(id) || 0) + q);
     }
     if (!merged.size) throw fail("Elige un producto y pon la cantidad.");
-    const materials = await RawMaterialModel.find({ _id: { $in: [...merged.keys()] } });
-    if (materials.length !== merged.size) throw fail("Uno de los productos ya no existe en el catálogo.", 404);
-    for (const m of materials) {
-      const q = merged.get(String(m._id))!;
-      if (m.quantity < q) throw fail(`Solo hay ${m.quantity} ${m.unit} de ${m.name} en bodega.`);
-    }
-
     const now = new Date();
     const batchId = randomUUID();
     const receivedBy = String(body?.receivedBy || "").trim().slice(0, 80);
     const label = BODEGA_COMPANY_LABEL[company];
-    const movements = materials.map((m) => {
-      const q = merged.get(String(m._id))!;
-      const unitCost = outgoingCost(m);
-      m.quantity -= q;
-      m.lastMovementDate = now;
-      return new WarehouseMovementModel({
-        type: "OUT",
-        rawMaterial: m._id,
-        quantity: q,
-        unitCost,
-        totalValue: r2(q * unitCost),
-        entity: label,
-        company,
-        user: who.id,
-        responsible: receivedBy || who.name,
-        observation: `Envío de Bodega a ${label}${receivedBy ? ` · recibe ${receivedBy}` : ""}`,
-        date: now,
-        batchId,
-      });
-    });
-    await Promise.all([...movements.map((m) => m.save()), ...materials.map((m) => m.save())]);
-    await Promise.all(
-      movements.map((mv, i) =>
+
+    // Stock atómico: solo baja si alcanza (quantity >= q) en la misma operación; si otro envío se llevó el
+    // stock un instante antes, este falla en vez de dejar el stock mal. Si falla a medias, se devuelve todo.
+    const applied: Array<{ id: string; q: number; doc: any }> = [];
+    let movements: any[] = [];
+    try {
+      for (const [id, q] of merged) {
+        const doc: any = await RawMaterialModel.findOneAndUpdate(
+          { _id: id, quantity: { $gte: q } },
+          { $inc: { quantity: -q }, $set: { lastMovementDate: now } },
+          { new: true }
+        ).lean();
+        if (!doc) {
+          const cur: any = await RawMaterialModel.findById(id, { name: 1, unit: 1, quantity: 1 }).lean();
+          if (!cur) throw fail("Uno de los productos ya no existe en el catálogo.", 404);
+          throw fail(`Solo hay ${cur.quantity} ${cur.unit} de ${cur.name} en bodega.`);
+        }
+        applied.push({ id, q, doc });
+      }
+      movements = await WarehouseMovementModel.insertMany(
+        applied.map(({ q, doc }) => {
+          const unitCost = outgoingCost(doc);
+          return {
+            type: "OUT",
+            rawMaterial: doc._id,
+            quantity: q,
+            unitCost,
+            totalValue: r2(q * unitCost),
+            entity: label,
+            company,
+            user: who.id,
+            responsible: receivedBy || who.name,
+            observation: `Envío de Bodega a ${label}${receivedBy ? ` · recibe ${receivedBy}` : ""}`,
+            date: now,
+            batchId,
+          };
+        })
+      );
+    } catch (e: any) {
+      await Promise.allSettled(applied.map((a) => RawMaterialModel.updateOne({ _id: a.id }, { $inc: { quantity: a.q } })));
+      await WarehouseMovementModel.deleteMany({ batchId }).catch(() => undefined);
+      if (e?.status) throw e;
+      console.error("❌ Bodega, envío deshecho por error a medias:", e?.message || e);
+      throw fail("No se pudo registrar el envío y no quedó nada a medias. Intenta de nuevo.", 500);
+    }
+
+    await syncBounded(
+      movements.map((mv: any, i: number) => () =>
         syncMovementToContifico({
           movementId: mv._id,
-          material: materials[i],
+          material: applied[i].doc,
           type: "OUT",
           quantity: mv.quantity,
-          description: `App Nicole — Egreso ${materials[i].name} · Bodega → ${label}`,
+          description: `App Nicole — Egreso ${applied[i].doc.name} · Bodega → ${label}`,
         })
       )
     );
     return {
       batchId,
       company,
-      total: r2(movements.reduce((s, m) => s + (m.totalValue || 0), 0)),
-      lines: movements.map((m, i) => ({ rawMaterial: String(m.rawMaterial), name: materials[i].name, unit: materials[i].unit, quantity: m.quantity, value: m.totalValue })),
+      total: r2(movements.reduce((s: number, m: any) => s + (m.totalValue || 0), 0)),
+      lines: movements.map((m: any, i: number) => ({
+        rawMaterial: String(m.rawMaterial),
+        name: applied[i].doc.name,
+        unit: applied[i].doc.unit,
+        quantity: m.quantity,
+        value: m.totalValue,
+      })),
     };
   }
 
@@ -441,18 +555,50 @@ class BodegaService {
     };
   }
 
-  /** Meses con movimiento de bodega anteriores al actual (los cerrados), del más reciente al más viejo. */
+  /**
+   * Meses cerrados (anteriores al actual) con sus totales, del más reciente al más viejo. Liviano: tres
+   * agregados por mes en hora de Ecuador; el detalle por producto se pide con summary(mes) al abrirlo.
+   */
   async closedMonths() {
     const current = todayEc().slice(0, 7);
-    const [r, o] = await Promise.all([
-      WarehouseReceiptModel.find({}, { receivedAt: 1 }).lean(),
-      WarehouseMovementModel.find({ type: "OUT", company: { $in: ["nicole", "sucree"] } }, { date: 1 }).lean(),
+    const tz = "America/Guayaquil";
+    const month = (field: string) => ({ $dateToString: { format: "%Y-%m", date: field, timezone: tz } });
+    const [rec, paid, out] = await Promise.all([
+      WarehouseReceiptModel.aggregate([{ $group: { _id: month("$receivedAt"), total: { $sum: "$invoiceTotal" }, count: { $sum: 1 } } }]),
+      WarehouseReceiptModel.aggregate([
+        { $match: { isPaid: true, paidAt: { $ne: null } } },
+        { $group: { _id: month("$paidAt"), total: { $sum: "$invoiceTotal" }, count: { $sum: 1 } } },
+      ]),
+      WarehouseMovementModel.aggregate([
+        { $match: { type: "OUT", company: { $in: ["nicole", "sucree"] } } },
+        { $group: { _id: { m: month("$date"), c: "$company" }, value: { $sum: "$totalValue" }, batches: { $addToSet: "$batchId" }, mats: { $addToSet: "$rawMaterial" } } },
+      ]),
     ]);
-    const set = new Set<string>();
-    r.forEach((x: any) => set.add(monthOfEc(new Date(x.receivedAt))));
-    o.forEach((x: any) => set.add(monthOfEc(new Date(x.date))));
-    const months = [...set].filter((m) => m < current).sort().reverse();
-    return Promise.all(months.map((m) => this.summary(m)));
+    const months = new Set<string>();
+    rec.forEach((x: any) => months.add(x._id));
+    out.forEach((x: any) => months.add(x._id.m));
+    return [...months]
+      .filter((m) => m && m < current)
+      .sort()
+      .reverse()
+      .map((m) => {
+        const e = rec.find((x: any) => x._id === m);
+        const p = paid.find((x: any) => x._id === m);
+        const co = (c: BodegaCompany) => {
+          const o: any = out.find((x: any) => x._id.m === m && x._id.c === c);
+          return { value: r2(o?.value || 0), dispatches: o?.batches?.length || 0, products: o?.mats?.length || 0 };
+        };
+        return {
+          month: m,
+          current: false,
+          closed: true,
+          entered: { total: r2(e?.total || 0), count: e?.count || 0 },
+          paid: { total: r2(p?.total || 0), count: p?.count || 0 },
+          overdue: null,
+          companies: { nicole: co("nicole"), sucree: co("sucree") },
+          products: [], // el detalle sale de summary(mes)
+        };
+      });
   }
 
   /** Proveedores para elegir en la ficha (liviano: sin conteos). */
