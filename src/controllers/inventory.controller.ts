@@ -36,6 +36,17 @@ export async function getInventoryCatalog(req: Request, res: Response): Promise<
   }
 }
 
+/** GET /api/inventory/contifico-products?company=nicole&q=fraisier[&fresh=1] — buscador de Ajustes */
+export async function searchInventoryContificoProducts(req: Request, res: Response): Promise<void> {
+  if (!guard(req, res, INVENTORY_SETTINGS_ROLES, SETTINGS_DENIED)) return;
+  try {
+    const data = await inventoryService.searchContificoProducts(req.query.company, req.query.q, req.query.fresh === "1");
+    res.status(HttpStatusCode.Ok).send({ data });
+  } catch (error) {
+    fail(res, error, "No se pudo buscar en Contífico.");
+  }
+}
+
 /** PUT /api/inventory/catalog  { company, blocks, units } */
 export async function saveInventoryCatalog(req: Request, res: Response): Promise<void> {
   if (!guard(req, res, INVENTORY_SETTINGS_ROLES, SETTINGS_DENIED)) return;
