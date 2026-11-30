@@ -4,8 +4,9 @@ import { AuthRequest } from "../types/AuthRequest";
 import { bodegaService, todayEc } from "../services/bodega.service";
 import { readInvoicePhoto, invoiceReaderConfigured } from "../services/bodega-invoice-reader.service";
 
-/** Bodega: el usuario de bodega (WAREHOUSE_RECEIVER) y quienes lo supervisan. */
-const ALLOWED_ROLES = ["WAREHOUSE_RECEIVER", "SUPPLY_CHAIN_MANAGER", "superadmin", "admin"];
+/** Bodega: el usuario de bodega (WAREHOUSE_RECEIVER) y el gerente de bodega, que lo supervisa. */
+// Mismos roles que el front (revisión de Diego, 30/11/2026): el usuario de bodega y el gerente de bodega (supervisa).
+const ALLOWED_ROLES = ["WAREHOUSE_RECEIVER", "SUPPLY_CHAIN_MANAGER"];
 
 function allowed(req: AuthRequest, res: Response): boolean {
   if (req.user && ALLOWED_ROLES.includes(req.user.role)) return true;

@@ -12,7 +12,8 @@ import { ProviderModel } from "../models/provider.model";
 import { RawMaterialModel } from "../models/raw-material.model";
 import { BODEGA_RULES } from "./bodega.service";
 
-const MODEL = "claude-opus-5-5";
+// Leer una factura es extracción simple: Sonnet por defecto; se cambia sin desplegar con BODEGA_INVOICE_MODEL.
+const MODEL = process.env.BODEGA_INVOICE_MODEL || "claude-sonnet-5-5";
 const TIMEOUT_MS = 50_000; // Vercel corta a los 60 s
 
 const fail = (message: string, status = 400) => Object.assign(new Error(message), { status });
