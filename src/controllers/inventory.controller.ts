@@ -16,8 +16,9 @@ function guard(req: Request, res: Response, roles: string[], message: string): b
 }
 
 function fail(res: Response, error: any, fallback: string) {
-  if (error?.status === 400) {
-    res.status(HttpStatusCode.BadRequest).send({ message: error.message });
+  // 400 = dato inválido; 409 = otra persona guardó antes; 503 = Contífico no responde (lista maestra, 30/11/2026)
+  if (error?.status === 400 || error?.status === 409 || error?.status === 503) {
+    res.status(error.status).send({ message: error.message });
     return;
   }
   console.error(fallback, error);

@@ -103,9 +103,22 @@ const catalogView = (c: any) => ({
       })),
     };
   }),
+  productMeta: metaView(c.productMeta),
   updatedBy: c.updatedBy,
   updatedAt: c.updatedAt || null,
 });
+
+/** Ficha aparte de cada producto (activo, entero, rendimiento). Sin ficha = activo y no entero. */
+function metaView(list: any[] | undefined) {
+  return (list || []).map((m: any) => ({
+    code: m.code,
+    active: m.active !== false,
+    whole: !!m.whole,
+    yield: m.whole && m.yieldPortions && m.yieldPortionCode ? { portions: m.yieldPortions, portionCode: m.yieldPortionCode } : null,
+  }));
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export class InventoryService {
   private contifico = {
@@ -157,6 +170,12 @@ export class InventoryService {
   /** Ajustes: reemplaza el catálogo completo (bloques, categorías, productos y unidades). */
   async saveCatalog(body: any, user: string) {
     const company = companyOf(body?.company);
+    const stored: any = await models.inventoryCatalogs.findOne({ company }).lean();
+
+    // Si la pantalla manda con qué versión empezó a editar y otra persona guardó después, no se pisa.
+    if (body?.baseUpdatedAt && stored?.updatedAt && new Date(body.baseUpdatedAt).getTime() !== new Date(stored.updatedAt).getTime()) {
+      throw Object.assign(new Error("Otra persona guardó la lista mientras la editabas. Recarga la página para ver sus cambios y vuelve a hacer los tuyos."), { status: 409 });
+    }
 
     const unitsIn: unknown[] = Array.isArray(body?.units) ? body.units : [];
     const units: string[] = [];
@@ -199,11 +218,34 @@ export class InventoryService {
       return { key, title, categories };
     });
 
+    // Un código con información (fichas de producción o tomas) no se borra ni se le cambia el código.
+    const storedCodes = new Map<string, string>(); // key → código guardado
+    for (const b of stored?.blocks || []) for (const c of b.categories || []) for (const p of c.products || []) storedCodes.set(keyOf(p.code), p.code);
+    const newKeys = new Set(blocks.flatMap((b) => b.categories.flatMap((c) => c.products.map((p) => keyOf(p.code)))));
+    const removed = [...storedCodes.entries()].filter(([k]) => !newKeys.has(k)).map(([, code]) => code);
+    const withHistory = await this.codesWithHistory(company, removed);
+    if (withHistory.length) {
+      throw badRequest(
+        `Estos productos ya tienen fichas de producción o tomas de inventario y no se pueden borrar ni cambiar de código: ${withHistory.join(", ")}. ` +
+          `Déjalos en la lista (o vuelve a poner su código) y guarda de nuevo.`
+      );
+    }
+
     // Producto terminado = lista de la tablet de producción: cada código debe existir en Contífico.
     const ptCodes = blocks
       .find((b) => b.key === "pt")!
       .categories.flatMap((c) => c.products.map((p) => p.code));
     const missing = await this.codesMissingInContifico(company, ptCodes);
+    const storedPtKeys = new Set(
+      ((stored?.blocks || []).find((b: any) => b.key === "pt")?.categories || []).flatMap((c: any) => (c.products || []).map((p: any) => keyOf(p.code)))
+    );
+    const newPtCodes = ptCodes.filter((c) => !storedPtKeys.has(keyOf(c)));
+    if (missing === null && newPtCodes.length) {
+      throw Object.assign(
+        new Error(`Contífico no responde y no se pueden revisar los códigos nuevos (${newPtCodes.join(", ")}). Intenta de nuevo en unos minutos.`),
+        { status: 503 }
+      );
+    }
     if (missing && missing.length) {
       const empresa = company === "nicole" ? "Nicole" : "Sucrée";
       throw badRequest(
@@ -215,7 +257,7 @@ export class InventoryService {
     const doc = await models.inventoryCatalogs
       .findOneAndUpdate(
         { company },
-        { $set: { blocks, units, updatedBy: user } },
+        { $set: { blocks, units, productMeta: this.normalizeMeta(body?.productMeta, stored?.productMeta, ptCodes), updatedBy: user } },
         { upsert: true, new: true, setDefaultsOnInsert: true }
       )
       .lean();
@@ -226,6 +268,61 @@ export class InventoryService {
           ? "Guardado, pero Contífico no respondió y no se pudieron revisar los códigos. Revísalos cuando vuelva."
           : null,
     };
+  }
+
+  /** De los códigos dados, los que ya aparecen en fichas de producción o en tomas de inventario. */
+  private async codesWithHistory(company: InventoryCompany, codes: string[]): Promise<string[]> {
+    const out: string[] = [];
+    for (const code of codes) {
+      const re = new RegExp(`^${escapeRe(code.trim())}$`, "i");
+      const [entry, count] = await Promise.all([
+        models.productionEntries.exists({ company, "items.code": re }),
+        models.inventoryCounts.exists({ company, $or: [{ "pt.items.code": re }, { "pp.items.code": re }, { "mp.items.code": re }] }),
+      ]);
+      if (entry || count) out.push(code);
+    }
+    return out;
+  }
+
+  /**
+   * Fichas aparte (activo, entero, rendimiento) de Producto terminado.
+   * Si la pantalla no las manda (versión anterior de la app), se conservan las guardadas.
+   * Solo quedan fichas de códigos que siguen en la lista.
+   */
+  private normalizeMeta(incoming: unknown, storedMeta: any[] | undefined, ptCodes: string[]) {
+    const ptByKey = new Map(ptCodes.map((c) => [keyOf(c), c]));
+    const source: any[] = Array.isArray(incoming) ? incoming : storedMeta || [];
+    const fromBody = Array.isArray(incoming);
+    const seen = new Set<string>();
+    const meta: Array<{ code: string; active: boolean; whole: boolean; yieldPortions?: number; yieldPortionCode?: string }> = [];
+    for (const m of source) {
+      const k = keyOf(clean(m?.code));
+      if (!k || !ptByKey.has(k) || seen.has(k)) continue;
+      seen.add(k);
+      const y = m?.yield ?? (m?.yieldPortions ? { portions: m.yieldPortions, portionCode: m.yieldPortionCode } : null);
+      meta.push({ code: ptByKey.get(k)!, active: m?.active !== false, whole: !!m?.whole, ...(y ? { yieldPortions: y.portions, yieldPortionCode: y.portionCode } : {}) });
+    }
+    const activeKeys = new Set(ptCodes.map(keyOf).filter((k) => meta.find((m) => keyOf(m.code) === k)?.active !== false));
+    const wholeKeys = new Set(meta.filter((m) => m.whole).map((m) => keyOf(m.code)));
+    for (const m of meta) {
+      if (m.yieldPortions === undefined && m.yieldPortionCode === undefined) continue;
+      const portionKey = keyOf(clean(m.yieldPortionCode));
+      const ok =
+        m.whole &&
+        Number.isInteger(Number(m.yieldPortions)) && Number(m.yieldPortions) >= 1 && Number(m.yieldPortions) <= 500 &&
+        ptByKey.has(portionKey) && portionKey !== keyOf(m.code) && activeKeys.has(portionKey) && !wholeKeys.has(portionKey);
+      if (!ok) {
+        // Lo que manda la pantalla se valida con un mensaje; lo guardado que quedó inválido (por ejemplo, la
+        // porción se borró de la lista) se descarta en silencio para no bloquear el guardado.
+        if (fromBody) throw badRequest(`Revisa el rendimiento de ${m.code}: debe ser un número entero de porciones de un producto activo de Producto terminado que no sea entero.`);
+        delete m.yieldPortions;
+        delete m.yieldPortionCode;
+        continue;
+      }
+      m.yieldPortions = Number(m.yieldPortions);
+      m.yieldPortionCode = ptByKey.get(portionKey)!;
+    }
+    return meta;
   }
 
   /** Utensilios activos de la empresa, con su foto. */
