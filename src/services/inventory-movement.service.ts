@@ -167,10 +167,18 @@ export class InventoryMovementService {
       islandsReceived: 0,
       islandsReceivedSent: 0,
     });
+    // Rendimiento en porciones (lista maestra P1b): el de la ficha del producto en Ajustes manda;
+    // si un código no tiene ficha con rendimiento, se usa la tabla fija de siempre (WHOLE_CAKE_PORTIONS).
+    const yields = new Map<string, { portion: string; portions: number }>();
+    for (const [code, c] of Object.entries(WHOLE_CAKE_PORTIONS[company])) yields.set(keyOf(code), { portion: c.portion, portions: c.portions });
+    for (const m of catalog?.productMeta || []) {
+      if (m?.whole && m.yieldPortions && m.yieldPortionCode) yields.set(keyOf(m.code), { portion: m.yieldPortionCode, portions: Number(m.yieldPortions) });
+    }
     for (const cat of ptBlock?.categories || []) {
       for (const p of cat.products || []) {
         const k = keyOf(p.code);
-        if (!k || rows.has(k)) continue;
+        // Un entero con rendimiento no tiene fila propia: se cuenta dentro de la fila de su porción.
+        if (!k || rows.has(k) || yields.has(k)) continue;
         rows.set(k, newRow(p.code, p.name, p.unit, cat.name, true));
         byName.set(keyOf(p.name), k);
       }
@@ -181,10 +189,21 @@ export class InventoryMovementService {
       return rows.get(k)!;
     };
     const OUTSIDE = "Fuera del catálogo";
+    /** Si el código es un entero con rendimiento y su porción está en la lista: la fila de la porción y el factor. */
+    const wholeTarget = (code: string): { row: ProductRow; factor: number } | null => {
+      const y = code ? yields.get(keyOf(code)) : undefined;
+      const row = y ? rows.get(keyOf(y.portion)) : undefined;
+      return y && row?.inCatalog ? { row, factor: y.portions } : null;
+    };
 
     // Tomas: solo lo contado en la unidad del catálogo.
     const addCount = (count: any, field: "start" | "counted") => {
       for (const it of count?.pt?.items || []) {
+        const w = wholeTarget(it.code);
+        if (w) {
+          w.row[field] = (w.row[field] || 0) + (Number(it.quantity) || 0) * w.factor;
+          continue;
+        }
         const r = rows.get(keyOf(it.code));
         if (r && keyOf(it.unit) !== keyOf(r.unit)) continue;
         const row = r || rowFor(it.code, it.name, OUTSIDE, it.unit);
@@ -202,6 +221,11 @@ export class InventoryMovementService {
     for (const e of entries) {
       const i = dayIndex(e.date || new Date(e.createdAt));
       for (const it of e.items || []) {
+        const w = wholeTarget(it.code);
+        if (w) {
+          w.row.produced[i] += (Number(it.quantity) || 0) * w.factor;
+          continue;
+        }
         const row = rows.get(keyOf(it.code)) || rowFor(it.code, it.name, OUTSIDE);
         row.produced[i] += Number(it.quantity) || 0;
       }
@@ -238,11 +262,12 @@ export class InventoryMovementService {
           let k = (codigo && rows.has(keyOf(codigo)) ? keyOf(codigo) : null) || byName.get(keyOf(name)) || null;
           let units = qty;
           let factor = 1;
-          // Torta entera: se resta como porciones de su sabor (si esa porción está en el catálogo).
-          const cake = !k && codigo ? WHOLE_CAKE_PORTIONS[company][String(codigo).toUpperCase()] : undefined;
-          if (cake && rows.get(keyOf(cake.portion))?.inCatalog) {
-            k = keyOf(cake.portion);
-            factor = cake.portions;
+          // Entero (torta, panettone): se resta como porciones de su sabor (si esa porción está en la lista).
+          // Antes solo pasaba si el código no estaba en la lista; ahora también si está (no tiene fila propia).
+          const whole = codigo && (!k || yields.has(keyOf(codigo))) ? yields.get(keyOf(codigo)) : undefined;
+          if (whole && rows.get(keyOf(whole.portion))?.inCatalog) {
+            k = keyOf(whole.portion);
+            factor = whole.portions;
             units = qty * factor;
             wholeCakes.cakes += qty;
             wholeCakes.portions += units;
@@ -275,9 +300,12 @@ export class InventoryMovementService {
     ];
     // Códigos de torta entera que restan de cada porción (para mostrarlos bajo el nombre).
     const cakeCodesOf = new Map<string, string[]>();
-    for (const [cakeCode, c] of Object.entries(WHOLE_CAKE_PORTIONS[company])) {
-      const pk = keyOf(c.portion);
-      cakeCodesOf.set(pk, [...(cakeCodesOf.get(pk) || []), cakeCode]);
+    const codeLabel = new Map<string, string>();
+    for (const [code] of Object.entries(WHOLE_CAKE_PORTIONS[company])) codeLabel.set(keyOf(code), code);
+    for (const m of catalog?.productMeta || []) codeLabel.set(keyOf(m.code), m.code);
+    for (const [wk, y] of yields) {
+      const pk = keyOf(y.portion);
+      cakeCodesOf.set(pk, [...(cakeCodesOf.get(pk) || []), codeLabel.get(wk) || wk.toUpperCase()]);
     }
     const categories = categoryOrder
       .map((name) => ({ name, products: products.filter((p) => p.category === name) }))
