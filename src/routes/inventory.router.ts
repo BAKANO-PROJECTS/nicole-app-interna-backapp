@@ -3,6 +3,7 @@ import { authMiddleware } from "../middlewares/auth.middleware";
 import {
   getInventoryCatalog,
   saveInventoryCatalog,
+  searchInventoryContificoProducts,
   getInventoryWeek,
   saveInventoryBlock,
   closeInventoryBlock,
@@ -19,6 +20,7 @@ router.use(authMiddleware as any);
 
 router.get("/catalog", getInventoryCatalog);
 router.put("/catalog", saveInventoryCatalog);
+router.get("/contifico-products", searchInventoryContificoProducts);
 router.get("/week", getInventoryWeek);
 router.put("/week/blocks/:block", saveInventoryBlock);
 router.post("/week/blocks/:block/close", closeInventoryBlock);
