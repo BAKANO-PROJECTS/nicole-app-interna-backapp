@@ -174,6 +174,38 @@ export class InventoryService {
     }
   }
 
+  /**
+   * Buscador de Ajustes: productos de Contífico de la empresa cuyo nombre o código contiene `q`.
+   * Usa la copia del catálogo; con `fresh` pregunta a Contífico en ese momento (para un producto recién
+   * creado). Marca los que ya están en la lista (en cualquier bloque) y los inactivos.
+   */
+  async searchContificoProducts(companyRaw: unknown, qRaw: unknown, fresh: boolean) {
+    const company = companyOf(companyRaw);
+    const q = keyOf(clean(qRaw));
+    if (q.length < 2) return { company, fresh, products: [] };
+    let products: any[] = [];
+    try {
+      products = (await this.contifico[company].getCachedProducts(2000, fresh, fresh)) || [];
+    } catch {
+      throw Object.assign(new Error("Contífico no responde. Intenta de nuevo en unos minutos."), { status: 503 });
+    }
+    const catalog = await this.getCatalog(company);
+    const inList = new Set(catalog.blocks.flatMap((b: any) => b.categories.flatMap((c: any) => c.products.map((p: any) => keyOf(p.code)))));
+    const norm = (v: unknown) => keyOf(String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+    const qn = norm(q);
+    const found = products
+      .filter((p) => p?.codigo && p?.nombre && (norm(p.nombre).includes(qn) || norm(p.codigo).includes(qn)))
+      .map((p) => ({
+        code: String(p.codigo),
+        name: String(p.nombre).trim(),
+        active: String(p.estado || "").toUpperCase() !== "I",
+        inList: inList.has(keyOf(p.codigo)),
+      }))
+      .sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, "es"))
+      .slice(0, 20);
+    return { company, fresh, products: found };
+  }
+
   /** Catálogo de la empresa; si todavía no existe, se crea con el listado inicial. */
   async getCatalog(companyRaw: unknown) {
     const company = companyOf(companyRaw);
