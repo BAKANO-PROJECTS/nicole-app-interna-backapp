@@ -97,8 +97,9 @@ export class ProductionEntryService {
   async getTabletData() {
     await this.ensureDefaults();
     const [nicole, sucree] = await Promise.all([
-      inventoryService.productionCatalog("nicole"),
-      inventoryService.productionCatalog("sucree"),
+      // La tablet solo OFRECE productos activos (lista maestra P1d); validar y corregir aceptan todos.
+      inventoryService.productionCatalog("nicole", { onlyActive: true }),
+      inventoryService.productionCatalog("sucree", { onlyActive: true }),
     ]);
     const operators = (await models.productionOperators
       .find({ active: true })
