@@ -22,10 +22,24 @@ export interface IInventoryCatalogBlock {
   categories: IInventoryCatalogCategory[];
 }
 
+/**
+ * Datos de cada producto de la lista que viven APARTE de los bloques (lista maestra, Operaciones 30/11/2026):
+ * activo/desactivado y rendimiento en porciones. Van aparte para que una versión anterior de la app, que
+ * reemplaza los bloques completos al guardar, no los borre. Un producto sin ficha cuenta como activo.
+ */
+export interface IInventoryProductMeta {
+  code: string;
+  active: boolean;
+  whole: boolean; // "es entero" (torta entera, panettone): puede tener rendimiento en porciones
+  yieldPortions?: number; // 1 entero rinde N porciones…
+  yieldPortionCode?: string; // …de este producto (ya existente en Producto terminado)
+}
+
 export interface IInventoryCatalog extends Document {
   company: "nicole" | "sucree";
   blocks: IInventoryCatalogBlock[];
   units: string[];
+  productMeta: IInventoryProductMeta[];
   updatedBy: string;
 }
 
@@ -55,11 +69,23 @@ const BlockSchema = new Schema<IInventoryCatalogBlock>(
   { _id: false }
 );
 
+const ProductMetaSchema = new Schema<IInventoryProductMeta>(
+  {
+    code: { type: String, required: true, trim: true },
+    active: { type: Boolean, default: true },
+    whole: { type: Boolean, default: false },
+    yieldPortions: { type: Number, min: 1, max: 500 },
+    yieldPortionCode: { type: String, trim: true },
+  },
+  { _id: false }
+);
+
 const InventoryCatalogSchema = new Schema<IInventoryCatalog>(
   {
     company: { type: String, enum: ["nicole", "sucree"], required: true, unique: true },
     blocks: { type: [BlockSchema], default: [] },
     units: { type: [String], default: [] },
+    productMeta: { type: [ProductMetaSchema], default: [] },
     updatedBy: { type: String, default: "sistema" },
   },
   { timestamps: true }
