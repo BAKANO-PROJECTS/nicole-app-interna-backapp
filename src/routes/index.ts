@@ -30,6 +30,7 @@ import SalesAssistantRouter from "./sales-assistant.router";
 import { McpPortalRouter, McpRouter } from "./mcp.router";
 
 import { WarehouseRouter } from "./warehouse.routes";
+import BodegaRouter from "./bodega.router";
 
 function routerApi(app: Application) {
   const router = express.Router();
@@ -63,6 +64,7 @@ function routerApi(app: Application) {
 
   router.use("/provider-categories", ProviderCategoryRouter);
   router.use("/warehouse", WarehouseRouter);
+  router.use("/bodega", BodegaRouter);
   router.use("/warehouse-loans", WarehouseLoanRouter);
   router.use("/payables", PayablesRouter);
   router.use("/requisitions", RequisitionRouter);

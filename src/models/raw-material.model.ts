@@ -30,6 +30,7 @@ export interface IRawMaterial extends Document {
   lastInvoice?: string;
   lastEntryNumber?: string;
   lastMovementDate?: Date;
+  averageCost?: number; // Costo promedio por unidad del back (USD/g, USD/ml o USD/u), sin IVA. Lo mueve cada ingreso.
 
   // Vínculo con Contífico
   contificoId?: string;
@@ -129,6 +130,10 @@ const RawMaterialSchema = new Schema<IRawMaterial>(
       type: String,
       required: false,
       trim: true,
+    },
+    averageCost: {
+      type: Number,
+      min: 0,
     },
     lastMovementDate: {
       type: Date,
