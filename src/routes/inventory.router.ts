@@ -3,6 +3,8 @@ import { authMiddleware } from "../middlewares/auth.middleware";
 import {
   getInventoryCatalog,
   saveInventoryCatalog,
+  getCatalogDifferences,
+  markCatalogDifference,
   getInventoryWeek,
   saveInventoryBlock,
   closeInventoryBlock,
@@ -19,6 +21,8 @@ router.use(authMiddleware as any);
 
 router.get("/catalog", getInventoryCatalog);
 router.put("/catalog", saveInventoryCatalog);
+router.get("/catalog/differences", getCatalogDifferences);
+router.put("/catalog/differences/mark", markCatalogDifference);
 router.get("/week", getInventoryWeek);
 router.put("/week/blocks/:block", saveInventoryBlock);
 router.post("/week/blocks/:block/close", closeInventoryBlock);
