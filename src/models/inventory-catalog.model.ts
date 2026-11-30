@@ -40,6 +40,8 @@ export interface IInventoryCatalog extends Document {
   blocks: IInventoryCatalogBlock[];
   units: string[];
   productMeta: IInventoryProductMeta[];
+  /** Revisar diferencias (P1e): lo que Ricardo marcó como "no se produce en planta" (deja de salir como pendiente). */
+  notProduced: Array<{ key: string; label: string; by: string; at: Date }>;
   updatedBy: string;
 }
 
@@ -86,6 +88,10 @@ const InventoryCatalogSchema = new Schema<IInventoryCatalog>(
     blocks: { type: [BlockSchema], default: [] },
     units: { type: [String], default: [] },
     productMeta: { type: [ProductMetaSchema], default: [] },
+    notProduced: {
+      type: [new Schema({ key: { type: String, required: true }, label: String, by: String, at: Date }, { _id: false })],
+      default: [],
+    },
     updatedBy: { type: String, default: "sistema" },
   },
   { timestamps: true }

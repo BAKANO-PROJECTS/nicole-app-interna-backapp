@@ -3,6 +3,9 @@ import { models } from "../models";
 import { getEcuadorNow } from "../utils/date.utils";
 import { ContificoService } from "./contifico.service";
 import { PRODUCTION_CATALOG } from "../config/production-catalog.config";
+import { RESTOCK_CHANNELS } from "../utils/future-sales.util";
+import { isCdpBranch, normalizeCompany } from "../utils/branch-company";
+import { normalizeString } from "../utils/string.utils";
 import {
   InventoryCompany,
   InventoryBlock,
@@ -340,6 +343,114 @@ export class InventoryService {
       m.yieldPortionCode = ptByKey.get(portionKey)!;
     }
     return meta;
+  }
+
+  /**
+   * Revisar diferencias (lista maestra P1e, solo lectura): productos que las islas de la empresa tienen
+   * configurados como Producción (no suministros) o que se vendieron en los últimos 30 días, y que no
+   * están en Producto terminado. También avisa lo que está desactivado en la lista pero configurado en
+   * una isla. No escribe nada en las islas.
+   */
+  async catalogDifferences(companyRaw: unknown) {
+    const company = companyOf(companyRaw);
+    await this.getCatalog(company); // crea el catálogo si no existe
+    const doc: any = await models.inventoryCatalogs.findOne({ company }).lean();
+    const pt = (doc?.blocks || []).find((b: any) => b.key === "pt");
+    const inList = new Map<string, { code: string; name: string }>();
+    for (const c of pt?.categories || []) for (const p of c.products || []) inList.set(keyOf(p.code), { code: p.code, name: p.name });
+    const inactive = new Set((doc?.productMeta || []).filter((m: any) => m.active === false).map((m: any) => keyOf(m.code)));
+    const ignored = new Map<string, any>((doc?.notProduced || []).map((n: any) => [n.key, n]));
+
+    // Contífico: id → producto, nombre → código. Si no responde, se cruza solo por nombre y se avisa.
+    let contificoOk = true;
+    const byId = new Map<string, any>();
+    const codeByName = new Map<string, string>();
+    const byCode = new Map<string, any>();
+    try {
+      const products: any[] = (await this.contifico[company].getCachedProducts()) || [];
+      if (!products.length) contificoOk = false;
+      for (const p of products) {
+        if (p?.id) byId.set(String(p.id), p);
+        if (p?.codigo) byCode.set(keyOf(p.codigo), p);
+        if (p?.nombre && p?.codigo) codeByName.set(normalizeString(String(p.nombre)), p.codigo);
+      }
+    } catch {
+      contificoOk = false;
+    }
+
+    type Diff = { key: string; name: string; code: string | null; kind: string; branches: string[]; sold: number; contificoInactive: boolean };
+    const diffs = new Map<string, Diff>();
+    const add = (name: string, code: string | null, kind: string, branch: string | null, sold: number) => {
+      const key = code ? `c:${keyOf(code)}` : `n:${normalizeString(name)}`;
+      const d = diffs.get(key) || { key, name, code, kind, branches: [], sold: 0, contificoInactive: false };
+      if (branch && !d.branches.includes(branch)) d.branches.push(branch);
+      d.sold += sold;
+      if (code && String(byCode.get(keyOf(code))?.estado || "").toUpperCase() === "I") d.contificoInactive = true;
+      diffs.set(key, d);
+    };
+    let matched = 0;
+
+    // 1) Lo que las islas de la empresa tienen configurado como Producción (sin suministros).
+    const branches = ((await models.branches.find({ isActive: { $ne: false } }).select("name company").lean()) as any[])
+      .filter((b) => (normalizeCompany(b.company) || "nicole") === company && !isCdpBranch(b.name))
+      .map((b) => b.name as string);
+    const objectives = branches.length
+      ? ((await models.posStockObjectives
+          .find({ branch: { $in: branches }, isGeneral: { $ne: true } })
+          .select("branch productName contificoId")
+          .lean()) as any[])
+      : [];
+    for (const o of objectives) {
+      const prod = o.contificoId ? byId.get(String(o.contificoId)) : null;
+      const code = prod?.codigo || codeByName.get(normalizeString(String(o.productName || ""))) || null;
+      if (code && inList.has(keyOf(code))) {
+        if (inactive.has(keyOf(code))) add(inList.get(keyOf(code))!.name, inList.get(keyOf(code))!.code, "desactivado", o.branch, 0);
+        else matched += 1;
+        continue;
+      }
+      add(String(o.productName || ""), code, code ? "falta" : "sin-codigo", o.branch, 0);
+    }
+
+    // 2) Lo vendido en pedidos de la app de los últimos 30 días (sin reposiciones internas ni delivery).
+    const since = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+    const sourceFilter = company === "sucree" ? { contificoSource: "sucree" } : { contificoSource: { $ne: "sucree" } };
+    const sold = (await models.orders.aggregate([
+      { $match: { ...sourceFilter, createdAt: { $gte: since }, salesChannel: { $nin: RESTOCK_CHANNELS } } },
+      { $unwind: "$products" },
+      { $group: { _id: "$products.contifico_id", name: { $first: "$products.name" }, qty: { $sum: "$products.quantity" } } },
+      { $sort: { qty: -1 } },
+      { $limit: 300 },
+    ])) as any[];
+    for (const s of sold) {
+      const name = String(s.name || "");
+      if (!s._id || /delivery|env[ií]o/i.test(name)) continue;
+      const prod = byId.get(String(s._id));
+      const code = prod?.codigo || null;
+      if (!code || inList.has(keyOf(code))) continue;
+      add(prod?.nombre || name, code, "falta", null, Number(s.qty) || 0);
+    }
+
+    const all = Array.from(diffs.values());
+    const pending = all.filter((d) => !ignored.has(d.key)).sort((a, b) => b.branches.length - a.branches.length || b.sold - a.sold);
+    const marked = all.filter((d) => ignored.has(d.key)).map((d) => ({ ...d, markedBy: ignored.get(d.key)?.by || "" }));
+    return { company, contificoOk, branches, matched, pending, marked };
+  }
+
+  /** Revisar diferencias: marcar / desmarcar "no se produce en planta". */
+  async markNotProduced(body: any, user: string) {
+    const company = companyOf(body?.company);
+    const key = clean(body?.key).slice(0, 120);
+    if (!/^(c|n):/.test(key)) throw badRequest("Producto no válido.");
+    if (body?.ignore === false) {
+      await models.inventoryCatalogs.updateOne({ company }, { $pull: { notProduced: { key } } });
+    } else {
+      await models.inventoryCatalogs.updateOne({ company }, { $pull: { notProduced: { key } } });
+      await models.inventoryCatalogs.updateOne(
+        { company },
+        { $push: { notProduced: { key, label: clean(body?.label).slice(0, 120), by: user, at: new Date() } } }
+      );
+    }
+    return this.catalogDifferences(company);
   }
 
   /** Utensilios activos de la empresa, con su foto. */

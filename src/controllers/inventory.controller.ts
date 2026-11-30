@@ -36,6 +36,28 @@ export async function getInventoryCatalog(req: Request, res: Response): Promise<
   }
 }
 
+/** GET /api/inventory/catalog/differences?company=nicole — Revisar diferencias (lista maestra P1e, solo lectura) */
+export async function getCatalogDifferences(req: Request, res: Response): Promise<void> {
+  if (!guard(req, res, INVENTORY_SETTINGS_ROLES, SETTINGS_DENIED)) return;
+  try {
+    const data = await inventoryService.catalogDifferences(req.query.company);
+    res.status(HttpStatusCode.Ok).send({ data });
+  } catch (error) {
+    fail(res, error, "No se pudieron revisar las diferencias.");
+  }
+}
+
+/** PUT /api/inventory/catalog/differences/mark { company, key, label, ignore } — "No se produce en planta" */
+export async function markCatalogDifference(req: Request, res: Response): Promise<void> {
+  if (!guard(req, res, INVENTORY_SETTINGS_ROLES, SETTINGS_DENIED)) return;
+  try {
+    const data = await inventoryService.markNotProduced(req.body, userOf(req));
+    res.status(HttpStatusCode.Ok).send({ data });
+  } catch (error) {
+    fail(res, error, "No se pudo guardar la marca.");
+  }
+}
+
 /** PUT /api/inventory/catalog  { company, blocks, units } */
 export async function saveInventoryCatalog(req: Request, res: Response): Promise<void> {
   if (!guard(req, res, INVENTORY_SETTINGS_ROLES, SETTINGS_DENIED)) return;
