@@ -152,3 +152,6 @@ pnpm-lock****
 serviceAccountKey.json
 
 scripts/backups/
+
+# Tests compilados (npm test)
+dist-test/

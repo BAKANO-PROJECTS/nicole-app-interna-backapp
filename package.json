@@ -7,6 +7,7 @@
     "compile": "tsc --watch",
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "start": "node dist/index.js",
+    "test": "node -e \"require('fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test \"dist-test/tests/**/*.test.js\"",
     "format": "prettier --write 'src/**/*.{js,jsx,ts,tsx,json,css,scss,md}'",
     "seed:users": "ts-node-dev scripts/seed-users.ts",
     "seed:mcp-users": "ts-node-dev --transpile-only scripts/seed-mcp-users.ts",
