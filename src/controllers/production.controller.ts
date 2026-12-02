@@ -70,7 +70,8 @@ export async function getItemsSummary(req: Request, res: Response) {
   try {
     const bucket = req.query.bucket as 'delayed' | 'today' | 'tomorrow' | 'future' | undefined;
     const source = req.query.source as 'nicole' | 'sucree' | undefined;
-    const dashboard = await productionService.getAggregatedItems(bucket, source);
+    // master=1 (Pantalla Cocina, lista maestra P4a): filas por código con nombre, categoría y orden de la lista.
+    const dashboard = await productionService.getAggregatedItems(bucket, source, req.query.master === "1");
     res.status(HttpStatusCode.Ok).send({ message: "Dashboard retrieved", dashboard });
   } catch (error: any) {
     res.status(HttpStatusCode.InternalServerError).send({ message: "Failed", error: error.message });

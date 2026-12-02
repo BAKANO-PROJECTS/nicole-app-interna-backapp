@@ -6,6 +6,7 @@ import { NOT_DISCARDED } from "../utils/reserva";
 import { Branch } from "../models/branch.model";
 import { exactNameRegex, isCdpBranch } from "../utils/branch-company";
 import { companyOfOrder, masterListService, MasterIndex } from "./master-list.service";
+import { models } from "../models";
 
 /**
  * Orden de reparto de la reposición: "Primera Entrega" primero, luego las siguientes.
@@ -142,7 +143,13 @@ export class ProductionService {
     );
   }
 
-  async getAggregatedItems(bucket?: 'delayed' | 'today' | 'tomorrow' | 'future', source?: 'nicole' | 'sucree') {
+  /**
+   * `master` (lista maestra P4a, Pantalla Cocina): mismos productos y cantidades, pero cada fila se arma por
+   * código de Contífico y lleva el nombre, la categoría y el orden de la lista de Ricardo de su empresa.
+   * Los suministros de las islas van juntos en "Suministros · informativo"; lo que no está en la lista, en
+   * "Fuera de la lista". Sin `master`, todo exactamente como antes.
+   */
+  async getAggregatedItems(bucket?: 'delayed' | 'today' | 'tomorrow' | 'future', source?: 'nicole' | 'sucree', master = false) {
     // 0. Fetch Contifico Data (Categories & Products) for mapping
     // Ideally cached, but for now we fetch fresh or assume efficient enough
     const contificoService = new (require("./contifico.service").ContificoService)();
@@ -281,7 +288,8 @@ export class ProductionService {
           customerName: "$customerName",
           comments: "$comments",
           stage: "$productionStage",
-          orderId: "$_id"
+          orderId: "$_id",
+          contificoSource: "$contificoSource"
         }
       },
       { $sort: { deliveryDate: 1 } }
@@ -336,22 +344,32 @@ export class ProductionService {
       }
     }
 
-    // 5. Helper to group by Product Name
+    // Lista maestra (P4a): código, nombre, categoría y orden de la lista de Ricardo de cada empresa.
+    if (master && processedItems.length) {
+      await this.applyMasterList(processedItems);
+    }
+
+    // 5. Helper to group by Product Name (con `master`, por código)
     const groupItems = (items: any[]) => {
       const groupedMap = new Map<string, any>();
 
       for (const item of items) {
-        if (!groupedMap.has(item.productName)) {
-          groupedMap.set(item.productName, {
-            _id: item.productName,
+        const key = master ? item.masterKey : item.productName;
+        if (!groupedMap.has(key)) {
+          groupedMap.set(key, {
+            _id: master ? item.masterName : item.productName,
             category: item.category, // Pass the category!
+            ...(master
+              ? { code: item.masterCode, categoryIndex: item.masterCategoryIndex, position: item.masterPosition, supply: item.masterSupply, names: [] as string[] }
+              : {}),
             totalQuantity: 0,
             urgency: item.deliveryDate,
             orders: []
           });
         }
 
-        const group = groupedMap.get(item.productName);
+        const group = groupedMap.get(key);
+        if (master && !group.names.includes(item.productName)) group.names.push(item.productName);
         group.totalQuantity += item.pendingInOrder;
         group.orders.push({
           id: item.orderId,
@@ -424,6 +442,47 @@ export class ProductionService {
       tomorrow: groupItems(buckets.tomorrowItems),
       future: groupItems(buckets.futureItems)
     };
+  }
+
+  /**
+   * Lista maestra (P4a): a cada ítem le pone `masterKey`, `masterName`, `masterCode`, `category` (de la lista),
+   * `masterCategoryIndex`, `masterPosition` y `masterSupply`. Suministros = nombres que alguna isla tiene como
+   * suministro (isGeneral) y que no tienen código de Contífico. Sucrée va después de Nicole. Si algo falla,
+   * los ítems quedan como estaban (categorías de siempre) y la cocina sigue funcionando.
+   */
+  private async applyMasterList(items: any[]) {
+    try {
+      const norm = (v: unknown) => String(v ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().replace(/\s+/g, " ");
+      const supplyDocs = (await models.posStockObjectives.find({ isGeneral: true }).select("productName").lean()) as any[];
+      const supplyNames = new Set(supplyDocs.map((o) => norm(o.productName)));
+      const indexes = new Map<string, MasterIndex>();
+      for (const item of items) {
+        const company = companyOfOrder({ contificoSource: item.contificoSource });
+        if (!indexes.has(company)) indexes.set(company, await masterListService.getIndex(company));
+        const r = indexes.get(company)!.resolve({ contificoId: item.contificoId || null, name: item.productName });
+        const offset = company === "sucree" ? 1000 : 0;
+        const suffix = company === "sucree" ? " · Sucrée" : "";
+        if (!r.code && supplyNames.has(norm(item.productName))) {
+          Object.assign(item, {
+            masterKey: `s|${norm(item.productName)}`, masterName: item.productName, masterCode: null,
+            category: "Suministros · informativo", masterCategoryIndex: 1e6, masterPosition: 0, masterSupply: true,
+          });
+          continue;
+        }
+        Object.assign(item, {
+          masterKey: r.code ? `${company}|${r.code.toLowerCase()}` : `n|${norm(item.productName)}`,
+          masterName: r.name,
+          masterCode: r.code,
+          category: (r.inList ? r.category : "Fuera de la lista") + suffix,
+          masterCategoryIndex: offset + r.categoryIndex,
+          masterPosition: r.inList ? r.position : Number.MAX_SAFE_INTEGER,
+          masterSupply: false,
+        });
+      }
+    } catch (err) {
+      console.warn("Cocina: no se pudo aplicar la lista maestra; se muestra como antes.", err);
+      for (const item of items) Object.assign(item, { masterKey: item.productName, masterName: item.productName });
+    }
   }
 
   async updateProductStatus(orderId: string, productName: string, status: "PENDING" | "IN_PROCESS" | "COMPLETED", notes?: string, user?: string) {

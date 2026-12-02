@@ -5,6 +5,8 @@ import { ContificoService } from "./contifico.service";
 import { normalizeString } from "../utils/string.utils";
 import { buildContificoCategoryMaps, CategoryMaps, resolveProduct } from "../utils/contifico-categorias.util";
 import { receptionDayOf, receptionCandidatesQuery } from "../utils/reception-day.util";
+import { masterListService, usesMasterList } from "./master-list.service";
+import { companyOfBranch } from "../utils/branch-company";
 
 const FROM_ADDRESS = process.env.EMAIL_FROM || "Nicole Pastry Arts <app@nicole.com.ec>";
 
@@ -29,6 +31,13 @@ export interface OperationsProductRow {
   pedidoFinal: number;
   pedidoAnterior: number | null; // pedido en el cierre de la jornada anterior
   motivosIncompleto: string[]; // con motivos no se calcula ni entra en totales
+  // Lista maestra (P4b): solo para mostrar y ordenar; `name` sigue siendo la llave (notas, Excel, correo)
+  supply?: boolean; // suministro de la isla: no entra en la cuenta
+  masterName?: string;
+  masterCategory?: string;
+  masterCategoryIndex?: number;
+  masterPosition?: number;
+  masterInList?: boolean;
 }
 
 export interface OperationsBranchReport {
@@ -39,7 +48,9 @@ export interface OperationsBranchReport {
   sinOkTotal: number;
   totals: { vendido: number; ventaCierre: number; bajas: number; recibido: number; descuadre: number };
   products: OperationsProductRow[];
-  losses: Array<{ productName: string; quantity: number; reason: string; category: string }>;
+  losses: Array<{ productName: string; quantity: number; reason: string; category: string; masterName?: string; masterCategory?: string }>;
+  /** Lista maestra (P4b): true = los productos traen nombre, categoría y orden de la lista de Ricardo. */
+  master?: boolean;
   notasCredito: {
     contifico: Array<{ fecha: string; numero: string; total: number; cliente: string | null }>;
     cajera: Array<{ fecha: string; factura: string; monto: number; motivo: string }>;
@@ -121,6 +132,39 @@ export class OperationsReportService {
         branches.some(b => normalizeString(b.branch) === normalizeString(m.branch))
       ),
     };
+  }
+
+  /**
+   * Lista maestra (P4b): a cada producto (y baja) le pone nombre, categoría y orden de la lista de Ricardo de la
+   * empresa de la isla. Solo para mostrar y ordenar: `name`/`productName` siguen siendo la llave (notas, Excel,
+   * correo, cruces). Si la empresa no tiene lista o algo falla, devuelve false y el reporte queda como antes.
+   */
+  private async applyMasterList(branch: string, products: OperationsProductRow[], losses: any[]): Promise<boolean> {
+    try {
+      if (!(await usesMasterList(branch))) return false;
+      const company = await companyOfBranch(branch);
+      const index = await masterListService.getIndex(company);
+      for (const p of products) {
+        if (p.supply) continue;
+        // En Nicole el código ya viene de Contífico de Nicole; en Sucrée se resuelve con su propio Contífico.
+        const r = index.resolve({ code: company === "nicole" ? p.codigo : null, name: p.name });
+        Object.assign(p, {
+          masterName: r.name,
+          masterCategory: r.category,
+          masterCategoryIndex: r.categoryIndex,
+          masterPosition: r.position,
+          masterInList: r.inList,
+        });
+      }
+      for (const l of losses) {
+        const r = index.resolve({ name: l.productName });
+        Object.assign(l, { masterName: r.name, masterCategory: r.category });
+      }
+      return true;
+    } catch (err) {
+      console.warn(`Operaciones: no se pudo aplicar la lista maestra en ${branch}; sale como antes.`, err);
+      return false;
+    }
   }
 
   /**
@@ -336,6 +380,7 @@ export class OperationsReportService {
       row.vendido = (sales.available ? v.isla : 0) + v.fueraIsla;
       // Los suministros no se venden en caja: sin cuenta de diferencia
       if (suministros.has(key)) {
+        row.supply = true;
         row.vendido = null;
         if (!row.categoria) row.categoria = "Suministro";
         continue;
@@ -391,8 +436,9 @@ export class OperationsReportService {
     );
 
     const sinOkTotal = products.reduce((s, p) => s + p.recibidoSinOk, 0);
+    const master = await this.applyMasterList(branch, products, losses);
     return {
-      branch, salesAvailable: sales.available, hasClosing: rows.length > 0, sinOkTotal, totals, products, losses,
+      branch, salesAvailable: sales.available, hasClosing: rows.length > 0, sinOkTotal, totals, products, losses, master,
       notasCredito: { contifico: notasContifico, cajera: notasCajera },
     };
   }
@@ -442,7 +488,7 @@ export class OperationsReportService {
       };
       const fila = (p: OperationsProductRow) => `
         <tr>
-          <td style="${td}">${p.name}${p.categoria ? ` <span style="font-size:10px;color:#7c3aed;">(${p.categoria})</span>` : ""}</td>
+          <td style="${td}">${p.masterName || p.name}${(p.masterCategory || p.categoria) ? ` <span style="font-size:10px;color:#7c3aed;">(${p.masterCategory || p.categoria}${p.masterName && p.codigo ? ` · ${p.codigo}` : ""})</span>` : ""}</td>
           <td align="center" style="${td}">${p.inicial ?? "—"}</td>
           <td align="center" style="${td}">${p.pedidoAnterior ?? "—"}</td>
           <td align="center" style="${td}">${recibidoCell(p)}</td>
@@ -456,7 +502,7 @@ export class OperationsReportService {
       const bajasHtml = report.losses.length
         ? `<p style="margin:16px 0 6px;font-weight:bold;color:#991b1b;">Bajas reportadas (${report.losses.reduce((s, l) => s + l.quantity, 0)} unids):</p>
            <ul style="margin:0;padding-left:18px;color:#374151;font-size:13px;">
-             ${report.losses.map((l) => `<li><strong>${l.quantity}×</strong> ${l.productName} — ${l.reason}</li>`).join("")}
+             ${report.losses.map((l) => `<li><strong>${l.quantity}×</strong> ${l.masterName || l.productName} — ${l.reason}</li>`).join("")}
            </ul>`
         : `<p style="margin:16px 0 0;color:#16a34a;font-size:13px;">Sin bajas reportadas.</p>`;
 
