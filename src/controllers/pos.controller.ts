@@ -188,6 +188,26 @@ export async function getRestockObjectives(req: Request, res: Response): Promise
 }
 
 /**
+ * GET /api/pos/restock/master-config?branch=X — Configuración Stock con la lista maestra (P3g).
+ * Con el interruptor de la isla apagado responde { on: false } y la pantalla sigue como hoy.
+ */
+export async function getRestockMasterConfig(req: Request, res: Response): Promise<void> {
+  try {
+    const { branch } = req.query;
+    if (!branch) {
+      res.status(HttpStatusCode.BadRequest).send({ message: "branch query param is required." });
+      return;
+    }
+    const data = await posRestockService.getMasterConfig(branch as string);
+    res.status(HttpStatusCode.Ok).send({ data });
+  } catch (error: any) {
+    // Ante cualquier error, la pantalla sigue como hoy.
+    console.error("Error retrieving restock master config:", error);
+    res.status(HttpStatusCode.Ok).send({ data: { on: false } });
+  }
+}
+
+/**
  * POST /api/pos/restock/objectives
  * Body: { branch, productName, unit, contificoId?, objectives: { Mon, Tue, Wed, Thu, Fri, Sat, Sun } }
  */

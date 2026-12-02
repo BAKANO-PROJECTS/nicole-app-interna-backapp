@@ -10,7 +10,7 @@ import { buildContificoCategoryMaps, resolveProduct } from "../utils/contifico-c
 import { receptionDayOf, receptionCandidatesQuery } from "../utils/reception-day.util";
 import { NOT_DISCARDED } from "../utils/reserva";
 import { BranchCompany, normalizeCompany, REQUISITION_BRAND, companyOfBranch } from "../utils/branch-company";
-import { masterListService } from "./master-list.service";
+import { masterListService, masterSwitchService, compareMaster, OUTSIDE_MASTER_LIST } from "./master-list.service";
 
 // Day-of-week index (getUTCDay) → objectives key
 const DOW_KEYS: (keyof WeeklyObjectives)[] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -1133,6 +1133,63 @@ export class POSRestockService {
       .sort((a, b) => a[0].localeCompare(b[0], "es"))
       .map(([productName, unit]) => ({ productName, unit, quantity: prevByName.get(productName) ?? null }));
     return { exists: false, branch, date, items, suggestedFromClosing: !!prevEntry };
+  }
+
+  /**
+   * Configuración Stock con la lista maestra (P3g). Solo si la isla tiene encendido el interruptor
+   * (`masterSwitch`); si no, `on: false` y la pantalla sigue como hoy.
+   * - Cada producto configurado se une a su código (contificoId de Configuración Stock o nombre) y se
+   *   muestra con el nombre, la categoría y el orden de la lista de Ricardo. El nombre guardado
+   *   (`productName`, llave del cierre y de la reposición) no cambia.
+   * - Lo que no coincide va a "Fuera de la lista" (no se borra). Los suministros, aparte, igual que hoy.
+   * - `available`: productos ACTIVOS de la lista que la isla todavía no tiene, para "Agregar Producto".
+   *   Se guardan con el nombre y el id de Contífico (como hoy), para que Operaciones y el despacho
+   *   sigan cruzando igual.
+   */
+  async getMasterConfig(branch: string) {
+    const on = await masterSwitchService.isOnForBranch(branch);
+    if (!on) return { on: false as const };
+    const company = await companyOfBranch(branch);
+    const maps = await masterListService.contificoMaps(company);
+    const index = await masterListService.getIndex(company, maps);
+    const objectives = (await models.posStockObjectives.find({ branch: branchMatch(branch) }).lean()) as any[];
+
+    const configuredCodes = new Set<string>();
+    const rows = objectives.map((o) => {
+      if (o.isGeneral) {
+        return { productName: o.productName, code: null, name: o.productName, category: "Suministros", inList: false, supply: true, active: true };
+      }
+      const r = index.resolve({ contificoId: o.contificoId || null, name: o.productName });
+      if (r.code) configuredCodes.add(r.code.toLowerCase());
+      return { productName: o.productName, code: r.code, name: r.name, category: r.category, inList: r.inList, supply: false, active: r.active, _r: r };
+    });
+    const products = rows
+      .filter((r) => !r.supply)
+      .sort((a: any, b: any) => compareMaster(a._r, b._r))
+      .map(({ _r, ...r }: any) => r);
+    const supplies = rows.filter((r) => r.supply).sort((a, b) => a.name.localeCompare(b.name, "es"));
+
+    // Id de Contífico de cada código (para guardar el producto nuevo igual que hoy).
+    const idByCode = new Map<string, string>();
+    for (const [id, code] of maps.codeById) if (!idByCode.has(code.toLowerCase())) idByCode.set(code.toLowerCase(), id);
+    const available = [...index.byCode.values()]
+      .filter((p) => p.active && !configuredCodes.has(p.code.toLowerCase()) && idByCode.has(p.code.toLowerCase()))
+      .sort((a, b) => a.position - b.position)
+      .map((p) => ({
+        code: p.code,
+        name: p.name,
+        category: p.category,
+        contificoId: idByCode.get(p.code.toLowerCase())!,
+        contificoName: maps.nameByCode.get(p.code) || p.name,
+      }));
+
+    return {
+      on: true as const,
+      company,
+      categories: [...index.categories, OUTSIDE_MASTER_LIST],
+      products: [...products, ...supplies],
+      available,
+    };
   }
 
   /**

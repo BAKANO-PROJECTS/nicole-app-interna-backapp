@@ -5,6 +5,7 @@ import {
   getPickupOrders,
   deliverPickupOrder,
   getRestockObjectives,
+  getRestockMasterConfig,
   upsertRestockObjective,
   getRestockDailyForm,
   getRestockDailySales,
@@ -44,6 +45,7 @@ router.put("/pickups/:orderId/deliver", deliverPickupOrder);
 
 // Restock — physical count system
 router.get("/restock/objectives", getRestockObjectives);
+router.get("/restock/master-config", getRestockMasterConfig); // Lista maestra P3g (con interruptor de la isla)
 router.post("/restock/objectives", upsertRestockObjective);
 router.delete("/restock/objectives/:productName", deleteRestockObjective);
 router.get("/restock/daily-form", getRestockDailyForm);
