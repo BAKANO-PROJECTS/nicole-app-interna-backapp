@@ -3,6 +3,7 @@ import { getEcuadorNow } from "../utils/date.utils";
 import { normalizeString } from "../utils/string.utils";
 import { RESTOCK_CHANNELS } from "../utils/future-sales.util";
 import { buildContificoCategoryMaps, resolveProduct } from "../utils/contifico-categorias.util";
+import { buildWholeLinks, wholeRules } from "../utils/whole-cake";
 import { ContificoService } from "./contifico.service";
 import {
   InventoryCompany,
@@ -167,18 +168,15 @@ export class InventoryMovementService {
       islandsReceived: 0,
       islandsReceivedSent: 0,
     });
-    // Rendimiento en porciones (lista maestra P1b): el de la ficha del producto en Ajustes manda;
-    // si un código no tiene ficha con rendimiento, se usa la tabla fija de siempre (WHOLE_CAKE_PORTIONS).
-    const yields = new Map<string, { portion: string; portions: number }>();
-    for (const [code, c] of Object.entries(WHOLE_CAKE_PORTIONS[company])) yields.set(keyOf(code), { portion: c.portion, portions: c.portions });
-    for (const m of catalog?.productMeta || []) {
-      if (m?.whole && m.yieldPortions && m.yieldPortionCode) yields.set(keyOf(m.code), { portion: m.yieldPortionCode, portions: Number(m.yieldPortions) });
-    }
+    // Enteros → porciones: la MISMA regla que la tablet y la toma (utils/whole-cake.ts): la ficha de Ajustes
+    // manda y, sin ficha, la tabla fija. Un entero solo se convierte si su porción está en la lista (#91).
+    const ptCodes = (ptBlock?.categories || []).flatMap((c: any) => (c.products || []).map((p: any) => String(p.code)));
+    const rules = wholeRules(buildWholeLinks(WHOLE_CAKE_PORTIONS[company], catalog?.productMeta), ptCodes);
     for (const cat of ptBlock?.categories || []) {
       for (const p of cat.products || []) {
         const k = keyOf(p.code);
-        // Un entero con rendimiento no tiene fila propia: se cuenta dentro de la fila de su porción.
-        if (!k || rows.has(k) || yields.has(k)) continue;
+        // Un entero que se convierte no tiene fila propia: se cuenta dentro de la fila de su porción.
+        if (!k || rows.has(k) || rules.convert(p.code)) continue;
         rows.set(k, newRow(p.code, p.name, p.unit, cat.name, true));
         byName.set(keyOf(p.name), k);
       }
@@ -189,11 +187,14 @@ export class InventoryMovementService {
       return rows.get(k)!;
     };
     const OUTSIDE = "Fuera del catálogo";
-    /** Si el código es un entero con rendimiento y su porción está en la lista: la fila de la porción y el factor. */
-    const wholeTarget = (code: string): { row: ProductRow; factor: number } | null => {
-      const y = code ? yields.get(keyOf(code)) : undefined;
-      const row = y ? rows.get(keyOf(y.portion)) : undefined;
-      return y && row?.inCatalog ? { row, factor: y.portions } : null;
+    /**
+     * Una sola función para los tres caminos (tomas, ingreso y despachos, revisión de Diego #91): si el código es
+     * un entero que se convierte, la fila de su porción y el factor; si no, null.
+     */
+    const wholeTarget = (code: string | null | undefined): { row: ProductRow; factor: number } | null => {
+      const c = rules.convert(code);
+      const row = c ? rows.get(keyOf(c.portion)) : undefined;
+      return c && row?.inCatalog ? { row, factor: c.factor } : null;
     };
 
     // Tomas: solo lo contado en la unidad del catálogo.
@@ -263,11 +264,10 @@ export class InventoryMovementService {
           let units = qty;
           let factor = 1;
           // Entero (torta, panettone): se resta como porciones de su sabor (si esa porción está en la lista).
-          // Antes solo pasaba si el código no estaba en la lista; ahora también si está (no tiene fila propia).
-          const whole = codigo && (!k || yields.has(keyOf(codigo))) ? yields.get(keyOf(codigo)) : undefined;
-          if (whole && rows.get(keyOf(whole.portion))?.inCatalog) {
-            k = keyOf(whole.portion);
-            factor = whole.portions;
+          const whole = wholeTarget(codigo);
+          if (whole) {
+            k = keyOf(whole.row.code);
+            factor = whole.factor;
             units = qty * factor;
             wholeCakes.cakes += qty;
             wholeCakes.portions += units;
@@ -300,12 +300,9 @@ export class InventoryMovementService {
     ];
     // Códigos de torta entera que restan de cada porción (para mostrarlos bajo el nombre).
     const cakeCodesOf = new Map<string, string[]>();
-    const codeLabel = new Map<string, string>();
-    for (const [code] of Object.entries(WHOLE_CAKE_PORTIONS[company])) codeLabel.set(keyOf(code), code);
-    for (const m of catalog?.productMeta || []) codeLabel.set(keyOf(m.code), m.code);
-    for (const [wk, y] of yields) {
-      const pk = keyOf(y.portion);
-      cakeCodesOf.set(pk, [...(cakeCodesOf.get(pk) || []), codeLabel.get(wk) || wk.toUpperCase()]);
+    for (const code of ptCodes) {
+      const ws = rules.wholesOf(code);
+      if (ws.length) cakeCodesOf.set(keyOf(code), ws.map((w) => w.whole));
     }
     const categories = categoryOrder
       .map((name) => ({ name, products: products.filter((p) => p.category === name) }))

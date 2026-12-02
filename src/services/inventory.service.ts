@@ -3,6 +3,7 @@ import { models } from "../models";
 import { getEcuadorNow } from "../utils/date.utils";
 import { ContificoService } from "./contifico.service";
 import { PRODUCTION_CATALOG } from "../config/production-catalog.config";
+import { buildWholeLinks, wholeRules, WholeLink, PortionWhole } from "../utils/whole-cake";
 import { RESTOCK_CHANNELS } from "../utils/future-sales.util";
 import { isCdpBranch, normalizeCompany } from "../utils/branch-company";
 import { normalizeString } from "../utils/string.utils";
@@ -109,6 +110,7 @@ const catalogView = (c: any) => ({
   }),
   productMeta: metaView(c.productMeta),
   wholeLinks: wholeLinks(c.company, c.productMeta),
+  ...wholeView(c),
   updatedBy: c.updatedBy,
   updatedAt: c.updatedAt || null,
 });
@@ -125,21 +127,31 @@ function metaView(list: any[] | undefined) {
 
 /**
  * Tortas enteras y su porción (pedido de Operaciones, 30/11/2026): en el centro de producción (tablet y toma)
- * la torta entera no se ofrece; se ingresa y se cuenta como porciones en su porción, y la porción muestra el
- * código de su entero (CAKP-012 +CAKE-013). Misma regla que el Movimiento: la ficha de Ajustes manda
- * (entero con rendimiento); si no, la tabla fija WHOLE_CAKE_PORTIONS. Los marcados "es entero" sin
- * rendimiento también se ocultan (portion vacío).
+ * el entero no se ofrece; se ingresa y se cuenta como porciones en su porción, que muestra el código de sus
+ * enteros. La regla vive en un solo lugar (utils/whole-cake.ts) y la usan también el Movimiento.
  */
-function wholeLinks(company: unknown, productMeta: any[] | undefined): Array<{ whole: string; portion: string; portions: number }> {
-  const byKey = new Map<string, { whole: string; portion: string; portions: number }>();
-  const table = WHOLE_CAKE_PORTIONS[company as InventoryCompany] || {};
-  for (const [code, c] of Object.entries(table)) byKey.set(keyOf(code), { whole: code, portion: c.portion, portions: c.portions });
-  for (const m of productMeta || []) {
-    if (!m?.whole || !m.code) continue;
-    if (m.yieldPortions && m.yieldPortionCode) byKey.set(keyOf(m.code), { whole: m.code, portion: m.yieldPortionCode, portions: Number(m.yieldPortions) });
-    else if (!byKey.has(keyOf(m.code))) byKey.set(keyOf(m.code), { whole: m.code, portion: "", portions: 0 });
+function wholeLinks(company: unknown, productMeta: any[] | undefined): WholeLink[] {
+  return buildWholeLinks(WHOLE_CAKE_PORTIONS[company as InventoryCompany] || {}, productMeta);
+}
+
+/** Códigos de Producto terminado de un catálogo (para las reglas de enteros). */
+const ptCodesOf = (blocks: any[]) =>
+  ((blocks || []).find((b: any) => b.key === "pt")?.categories || []).flatMap((c: any) => (c.products || []).map((p: any) => String(p.code)));
+
+/**
+ * Para la toma (y cualquier pantalla): qué enteros se ocultan y qué enteros tiene cada porción, ya calculado en
+ * el servidor con la regla única (revisión de Diego, #201: la toma no lo recalcula).
+ */
+function wholeView(c: any) {
+  const rules = wholeRules(wholeLinks(c.company, c.productMeta), ptCodesOf(c.blocks));
+  const portionWholes: Record<string, PortionWhole[]> = {};
+  const hiddenWholes: string[] = [];
+  for (const code of ptCodesOf(c.blocks)) {
+    const ws = rules.wholesOf(code);
+    if (ws.length) portionWholes[code] = ws;
+    if (rules.hides(code)) hiddenWholes.push(code);
   }
-  return [...byKey.values()];
+  return { portionWholes, hiddenWholes };
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -157,23 +169,27 @@ export class InventoryService {
   async productionCatalog(
     companyRaw: unknown,
     opts: { onlyActive?: boolean; hideWhole?: boolean } = {}
-  ): Promise<Array<{ code: string; name: string; category: string; whole?: string; portions?: number }>> {
+  ): Promise<Array<{ code: string; name: string; category: string; whole?: string; portions?: number; wholes?: PortionWhole[] }>> {
     const catalog = await this.getCatalog(companyRaw);
     const pt = catalog.blocks.find((b) => b.key === "pt");
     // Lista maestra P1d: lo desactivado deja de OFRECERSE (tablet), pero se sigue aceptando al validar o
     // corregir fichas que ya lo tienen. Por eso solo se filtra cuando se pide.
     const inactive = new Set(catalog.productMeta.filter((m) => !m.active).map((m) => keyOf(m.code)));
-    // Tortas enteras: la tablet no las ofrece (hideWhole) y cada porción lleva el código de su entero.
-    const wholes = new Set(catalog.wholeLinks.map((l) => keyOf(l.whole)));
-    const wholeOf = new Map<string, { whole: string; portions: number }>();
-    for (const l of catalog.wholeLinks) if (l.portion && !wholeOf.has(keyOf(l.portion))) wholeOf.set(keyOf(l.portion), { whole: l.whole, portions: l.portions });
+    // Tortas enteras: la tablet no ofrece las que se registran en su porción (hideWhole) y cada porción lleva
+    // TODOS sus enteros (regla única: utils/whole-cake.ts).
+    const rules = wholeRules(catalog.wholeLinks, ptCodesOf(catalog.blocks));
     return (pt?.categories || []).flatMap((cat: any) =>
       (cat.products || [])
         .filter((p: any) => !opts.onlyActive || !inactive.has(keyOf(p.code)))
-        .filter((p: any) => !opts.hideWhole || !wholes.has(keyOf(p.code)))
+        .filter((p: any) => !opts.hideWhole || !rules.hides(p.code))
         .map((p: any) => {
-          const w = wholeOf.get(keyOf(p.code));
-          return { code: p.code, name: p.name, category: cat.name, ...(w ? { whole: w.whole, portions: w.portions } : {}) };
+          const ws = rules.wholesOf(p.code);
+          return {
+            code: p.code,
+            name: p.name,
+            category: cat.name,
+            ...(ws.length ? { whole: ws.map((w) => w.whole).join(", "), portions: ws[0].portions, wholes: ws } : {}),
+          };
         })
     );
   }
