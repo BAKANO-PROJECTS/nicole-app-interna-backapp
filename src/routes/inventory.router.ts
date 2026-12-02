@@ -12,6 +12,8 @@ import {
   reopenInventoryBlock,
   startInventoryCount,
   createInventoryUtensil,
+  getMasterSwitch,
+  setMasterSwitch,
 } from "../controllers/inventory.controller";
 import { getInventoryMovement, getInventoryMovementPeriods, saveInventoryMovementNote } from "../controllers/inventory-movement.controller";
 
@@ -25,6 +27,9 @@ router.put("/catalog", saveInventoryCatalog);
 router.get("/catalog/differences", getCatalogDifferences);
 router.put("/catalog/differences/mark", markCatalogDifference);
 router.get("/contifico-products", searchInventoryContificoProducts);
+// Lista maestra (P3c): interruptor por isla, apagado al empezar. Solo el Jefe de Operaciones.
+router.get("/master-switch", getMasterSwitch);
+router.put("/master-switch", setMasterSwitch);
 router.get("/week", getInventoryWeek);
 router.put("/week/blocks/:block", saveInventoryBlock);
 router.post("/week/blocks/:block/close", closeInventoryBlock);

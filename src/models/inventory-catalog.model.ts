@@ -42,6 +42,14 @@ export interface IInventoryCatalog extends Document {
   productMeta: IInventoryProductMeta[];
   /** Revisar diferencias (P1e): lo que Ricardo marcó como "no se produce en planta" (deja de salir como pendiente). */
   notProduced: Array<{ key: string; label: string; by: string; at: Date }>;
+  /**
+   * Interruptor de la lista maestra en las islas (P3c): islas de la empresa que ya usan la lista de Ricardo
+   * en Configuración Stock y Cierre. Vacío = apagado en todas (así arranca). Se enciende isla por isla.
+   */
+  masterSwitch: {
+    branches: string[];
+    history: Array<{ branch: string; on: boolean; by: string; at: Date }>;
+  };
   updatedBy: string;
 }
 
@@ -91,6 +99,13 @@ const InventoryCatalogSchema = new Schema<IInventoryCatalog>(
     notProduced: {
       type: [new Schema({ key: { type: String, required: true }, label: String, by: String, at: Date }, { _id: false })],
       default: [],
+    },
+    masterSwitch: {
+      branches: { type: [String], default: [] },
+      history: {
+        type: [new Schema({ branch: String, on: Boolean, by: String, at: Date }, { _id: false })],
+        default: [],
+      },
     },
     updatedBy: { type: String, default: "sistema" },
   },
