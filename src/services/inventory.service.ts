@@ -3,6 +3,7 @@ import { models } from "../models";
 import { getEcuadorNow } from "../utils/date.utils";
 import { ContificoService } from "./contifico.service";
 import { PRODUCTION_CATALOG } from "../config/production-catalog.config";
+import { clearMasterListCache } from "./master-list.service";
 import { RESTOCK_CHANNELS } from "../utils/future-sales.util";
 import { isCdpBranch, normalizeCompany } from "../utils/branch-company";
 import { normalizeString } from "../utils/string.utils";
@@ -342,6 +343,7 @@ export class InventoryService {
         { upsert: true, new: true, setDefaultsOnInsert: true }
       )
       .lean();
+    clearMasterListCache(company); // la lista cambió: las pantallas la leen de nuevo
     return {
       ...catalogView(doc),
       aviso:

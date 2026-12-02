@@ -5,7 +5,7 @@ import { getECDateRange, getEcuadorNow } from "../utils/date.utils";
 import { NOT_DISCARDED } from "../utils/reserva";
 import { Branch } from "../models/branch.model";
 import { exactNameRegex, isCdpBranch } from "../utils/branch-company";
-import { companyOfOrder, masterListService, MasterIndex } from "./master-list.service";
+import { companyOfOrder, masterListService, MasterIndex, resolveMasterRows } from "./master-list.service";
 import { models } from "../models";
 
 /**
@@ -445,33 +445,20 @@ export class ProductionService {
    */
   private async applyMasterList(items: any[]) {
     try {
-      const norm = (v: unknown) => String(v ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().replace(/\s+/g, " ");
-      const supplyDocs = (await models.posStockObjectives.find({ isGeneral: true }).select("productName").lean()) as any[];
-      const supplyNames = new Set(supplyDocs.map((o) => norm(o.productName)));
-      const indexes = new Map<string, MasterIndex>();
-      for (const item of items) {
-        const company = companyOfOrder({ contificoSource: item.contificoSource });
-        if (!indexes.has(company)) indexes.set(company, await masterListService.getIndex(company));
-        const r = indexes.get(company)!.resolve({ contificoId: item.contificoId || null, name: item.productName });
-        const offset = company === "sucree" ? 1000 : 0;
-        const suffix = company === "sucree" ? " · Sucrée" : "";
-        if (!r.code && supplyNames.has(norm(item.productName))) {
-          Object.assign(item, {
-            masterKey: `s|${norm(item.productName)}`, masterName: item.productName, masterCode: null,
-            category: "Suministros · informativo", masterCategoryIndex: 1e6, masterPosition: 0, masterSupply: true,
-          });
-          continue;
-        }
+      // Misma regla que el resto de pantallas (resolveMasterRows): suministros, "Fuera de la lista" y orden.
+      const rows = await resolveMasterRows(items.map((i) => ({ name: i.productName, contificoId: i.contificoId, company: i.contificoSource })));
+      items.forEach((item, n) => {
+        const r = rows[n]!;
         Object.assign(item, {
-          masterKey: r.code ? `${company}|${r.code.toLowerCase()}` : `n|${norm(item.productName)}`,
+          masterKey: r.key,
           masterName: r.name,
           masterCode: r.code,
-          category: (r.inList ? r.category : "Fuera de la lista") + suffix,
-          masterCategoryIndex: offset + r.categoryIndex,
+          category: r.group,
+          masterCategoryIndex: r.groupIndex,
           masterPosition: r.inList ? r.position : Number.MAX_SAFE_INTEGER,
-          masterSupply: false,
+          masterSupply: r.supply,
         });
-      }
+      });
     } catch (err) {
       console.warn("Cocina: no se pudo aplicar la lista maestra; se muestra como antes.", err);
       for (const item of items) Object.assign(item, { masterKey: item.productName, masterName: item.productName });
