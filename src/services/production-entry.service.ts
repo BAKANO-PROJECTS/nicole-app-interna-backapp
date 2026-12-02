@@ -97,9 +97,10 @@ export class ProductionEntryService {
   async getTabletData() {
     await this.ensureDefaults();
     const [nicole, sucree] = await Promise.all([
-      // La tablet solo OFRECE productos activos (lista maestra P1d); validar y corregir aceptan todos.
-      inventoryService.productionCatalog("nicole", { onlyActive: true }),
-      inventoryService.productionCatalog("sucree", { onlyActive: true }),
+      // La tablet solo OFRECE productos activos (lista maestra P1d) y sin tortas enteras: se ingresan como
+      // porciones (pedido de Operaciones, 30/11/2026). Validar y corregir fichas aceptan todos.
+      inventoryService.productionCatalog("nicole", { onlyActive: true, hideWhole: true }),
+      inventoryService.productionCatalog("sucree", { onlyActive: true, hideWhole: true }),
     ]);
     const operators = (await models.productionOperators
       .find({ active: true })
