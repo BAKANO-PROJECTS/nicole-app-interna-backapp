@@ -168,7 +168,11 @@ export class MasterListService {
 
 export const masterListService = new MasterListService();
 
-/** Borra lo guardado en memoria (al guardar la lista en Ajustes, o los suministros de una isla). */
+/**
+ * Borra lo guardado en memoria (al guardar la lista en Ajustes, o los suministros de una isla).
+ * Ojo: en Vercel cada instancia tiene su propia memoria. Esto borra solo la instancia que atendió el guardado;
+ * las demás siguen con la lista anterior hasta MASTER_CACHE_MS (3 min). El cambio NO sale al instante en todas.
+ */
 export function clearMasterListCache(company?: InventoryCompany) {
   if (company) indexCache.delete(company);
   else indexCache.clear();
