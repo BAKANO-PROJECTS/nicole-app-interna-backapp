@@ -9,7 +9,8 @@ import { normalizeString } from "../utils/string.utils";
 import { buildContificoCategoryMaps, resolveProduct } from "../utils/contifico-categorias.util";
 import { receptionDayOf, receptionCandidatesQuery } from "../utils/reception-day.util";
 import { NOT_DISCARDED } from "../utils/reserva";
-import { BranchCompany, normalizeCompany, REQUISITION_BRAND } from "../utils/branch-company";
+import { BranchCompany, normalizeCompany, REQUISITION_BRAND, companyOfBranch } from "../utils/branch-company";
+import { masterListService } from "./master-list.service";
 
 // Day-of-week index (getUTCDay) → objectives key
 const DOW_KEYS: (keyof WeeklyObjectives)[] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -523,6 +524,9 @@ export class POSRestockService {
       objectiveMap[obj.productName] = obj;
     }
 
+    // Lista maestra P3d: el código de Contífico de cada producto queda guardado al lado del nombre (solo informa).
+    const codeOf = await this.productCodeLookup(company, objectives as any[]);
+
     // 1. Process Detailed Losses
     const lossRecords: any[] = [];
     for (const item of items) {
@@ -531,6 +535,7 @@ export class POSRestockService {
           lossRecords.push({
             branch,
             productName: item.productName,
+            code: codeOf(item.productName),
             quantity: loss.quantity,
             reason: loss.reason,
             category: loss.category,
@@ -564,6 +569,7 @@ export class POSRestockService {
 
       return {
         productName: item.productName,
+        code: codeOf(item.productName),
         unit: obj?.unit || "unidad",
         isGeneral: obj?.isGeneral || false,
         category: obj?.category || "Producción",
@@ -1129,6 +1135,26 @@ export class POSRestockService {
     return { exists: false, branch, date, items, suggestedFromClosing: !!prevEntry };
   }
 
+  /**
+   * Lista maestra P3d: código de Contífico de un producto de la isla, para guardarlo al lado del nombre.
+   * Usa el producto de Contífico vinculado en Configuración Stock (contificoId) y, si no, el nombre
+   * (Contífico o alias). Suministros manuales y lo que no se encuentra: null. Nunca falla: si Contífico
+   * no responde, todo queda en null y el cierre se guarda igual que siempre.
+   */
+  private async productCodeLookup(company: BranchCompany, objectives: any[]): Promise<(productName: string) => string | null> {
+    try {
+      const maps = await masterListService.contificoMaps(company);
+      const byName = new Map<string, any>(objectives.map((o) => [o.productName, o]));
+      return (productName: string) => {
+        const obj = byName.get(productName);
+        if (obj?.isGeneral) return null;
+        return resolveProduct(maps, productName, obj?.contificoId || null).codigo;
+      };
+    } catch {
+      return () => null;
+    }
+  }
+
   /** Guarda (o reemplaza) el inventario inicial de una sucursal y día. */
   async saveInitialInventory(data: { branch: string; date: string; items: any[]; note?: string; user: string }) {
     const day = parseDateStr(data.date);
@@ -1143,6 +1169,10 @@ export class POSRestockService {
     if (!items.length) throw Object.assign(new Error("Agrega al menos un producto."), { status: 400 });
     const bad = items.find((i) => !Number.isFinite(i.quantity) || i.quantity < 0);
     if (bad) throw Object.assign(new Error(`Cantidad inválida en "${bad.productName}".`), { status: 400 });
+    // Lista maestra P3d: código de Contífico al lado del nombre (solo informa).
+    const objectivesForCodes = (await models.posStockObjectives.find({ branch: branchMatch(data.branch) }).lean()) as any[];
+    const codeOf = await this.productCodeLookup(await companyOfBranch(data.branch), objectivesForCodes);
+    for (const it of items as any[]) it.code = codeOf(it.productName);
     const existing: any = await models.initialInventories.findOne({ branch: branchMatch(data.branch), date: day });
     if (existing) {
       existing.items = items;

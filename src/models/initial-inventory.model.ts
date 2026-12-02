@@ -8,6 +8,8 @@ import { Schema, model, models as mongooseModels, Document } from "mongoose";
  */
 export interface IInitialInventoryItem {
   productName: string;
+  /** Código de Contífico del producto al guardar (lista maestra P3d). Solo informa. */
+  code?: string | null;
   unit: string;
   quantity: number;
 }
@@ -24,6 +26,7 @@ export interface IInitialInventory extends Document {
 const ItemSchema = new Schema<IInitialInventoryItem>(
   {
     productName: { type: String, required: true, trim: true },
+    code: { type: String, trim: true },
     unit: { type: String, default: "unidad", trim: true },
     quantity: { type: Number, required: true, min: 0 },
   },
