@@ -10,6 +10,7 @@
  *   valorizada al costo promedio (`RawMaterial.averageCost`).
  * Cierre de mes: no se borra nada; los totales salen filtrando por fecha (hora de Ecuador).
  */
+import { incomingAtomic, outgoingAtomic, revertIncomingAtomic, revertOutgoingAtomic } from "./stock-atomic";
 import mongoose, { Types } from "mongoose";
 import { randomUUID } from "crypto";
 import { WarehouseReceiptModel, WarehouseReceiptPhotoModel } from "../models/warehouse-receipt.model";
@@ -84,60 +85,6 @@ function receiptView(r: any) {
     overdue: isOverdue(r),
     history: r.history || [],
   };
-}
-
-/**
- * Sube el stock y mezcla el costo promedio en UNA operación atómica (update con pipeline): dos ingresos o
- * un movimiento del gerente al mismo tiempo ya no se pisan. Revisión de Diego, 30/11/2026.
- */
-function incomingAtomic(id: Types.ObjectId, q: number, c: number, now: Date, invoiceRef: string) {
-  return RawMaterialModel.findOneAndUpdate(
-    { _id: id },
-    [
-      {
-        $set: {
-          _prevQty: { $max: [0, { $ifNull: ["$quantity", 0] }] },
-          _prevAvg: { $ifNull: ["$averageCost", { $cond: [{ $gt: [{ $ifNull: ["$cost", 0] }, 0] }, "$cost", c] }] },
-        },
-      },
-      {
-        $set: {
-          averageCost: {
-            $cond: [
-              { $gt: ["$_prevQty", 0] },
-              { $divide: [{ $add: [{ $multiply: ["$_prevQty", "$_prevAvg"] }, q * c] }, { $add: ["$_prevQty", q] }] },
-              c,
-            ],
-          },
-          quantity: { $add: [{ $ifNull: ["$quantity", 0] }, q] },
-          lastMovementDate: now,
-          lastInvoice: invoiceRef,
-        },
-      },
-      { $unset: ["_prevQty", "_prevAvg"] },
-    ],
-    { new: true }
-  ).lean();
-}
-
-/** Deshace un ingreso atómico (si la ficha falló a medias): baja la cantidad y saca ese precio del promedio. */
-function revertIncomingAtomic(id: Types.ObjectId, q: number, c: number) {
-  return RawMaterialModel.updateOne({ _id: id }, [
-    { $set: { _qty: { $ifNull: ["$quantity", 0] }, _rest: { $subtract: [{ $ifNull: ["$quantity", 0] }, q] } } },
-    {
-      $set: {
-        averageCost: {
-          $cond: [
-            { $and: [{ $gt: ["$_rest", 0] }, { $ne: ["$averageCost", null] }] },
-            { $max: [0, { $divide: [{ $subtract: [{ $multiply: ["$averageCost", "$_qty"] }, q * c] }, "$_rest"] }] },
-            "$averageCost",
-          ],
-        },
-        quantity: "$_rest",
-      },
-    },
-    { $unset: ["_qty", "_rest"] },
-  ]);
 }
 
 /**
@@ -266,7 +213,7 @@ class BodegaService {
     try {
       for (const l of lines) {
         if (!(l.receivedQty > 0)) continue;
-        const doc = await incomingAtomic(l.rawMaterial as Types.ObjectId, l.receivedQty, l.unitCost, now, invoiceRef);
+        const doc = await incomingAtomic(l.rawMaterial as Types.ObjectId, l.receivedQty, l.unitCost, { lastMovementDate: now, lastInvoice: invoiceRef });
         if (!doc) throw fail(`${l.name} ya no existe en el catálogo.`, 404);
         applied.push({ id: l.rawMaterial as Types.ObjectId, q: l.receivedQty, c: l.unitCost });
         updated.set(String(l.rawMaterial), doc);
@@ -411,11 +358,7 @@ class BodegaService {
     let movements: any[] = [];
     try {
       for (const [id, q] of merged) {
-        const doc: any = await RawMaterialModel.findOneAndUpdate(
-          { _id: id, quantity: { $gte: q } },
-          { $inc: { quantity: -q }, $set: { lastMovementDate: now } },
-          { new: true }
-        ).lean();
+        const doc: any = await outgoingAtomic(id, q, { lastMovementDate: now });
         if (!doc) {
           const cur: any = await RawMaterialModel.findById(id, { name: 1, unit: 1, quantity: 1 }).lean();
           if (!cur) throw fail("Uno de los productos ya no existe en el catálogo.", 404);
@@ -443,7 +386,7 @@ class BodegaService {
         })
       );
     } catch (e: any) {
-      await Promise.allSettled(applied.map((a) => RawMaterialModel.updateOne({ _id: a.id }, { $inc: { quantity: a.q } })));
+      await Promise.allSettled(applied.map((a) => revertOutgoingAtomic(a.id, a.q)));
       await WarehouseMovementModel.deleteMany({ batchId }).catch(() => undefined);
       if (e?.status) throw e;
       console.error("❌ Bodega, envío deshecho por error a medias:", e?.message || e);

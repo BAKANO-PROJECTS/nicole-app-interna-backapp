@@ -1,114 +1,23 @@
 import type { Request, Response, NextFunction } from "express";
 import { WarehouseMovementModel } from "../models/warehouse-movement.model";
-import { RawMaterialModel } from "../models/raw-material.model";
 import { Types } from "mongoose";
-import { randomUUID } from "crypto";
-import { syncMovementToContifico } from "../services/contifico-sync.service";
-import { applyIncomingCost } from "../utils/average-cost.util";
+import { createManagerBatch, createManagerMovement } from "../services/warehouse-manager.service";
 
 interface IAuthRequest extends Request {
   user?: any;
 }
 
-// --- Create Movement ---
+// --- Create Movement --- (stock atómico: services/warehouse-manager.service.ts)
 async function createMovement(req: IAuthRequest, res: Response, next: NextFunction) {
   try {
-    const {
-      type, rawMaterial, quantity, provider, entity, observation,
-      responsible, receptionPoint,
-    } = req.body;
-    let { unitCost, totalValue } = req.body;
     const userId = req.user?.id || req.body.user;
-
     if (!userId) {
       return res.status(401).send({ message: "User authentication required." });
     }
-
-    if (!type || !rawMaterial || !quantity) {
-      return res.status(400).send({ message: "Type, Raw Material, and Quantity are required." });
-    }
-
-    if (quantity <= 0) {
-      return res.status(400).send({ message: "Quantity must be greater than 0." });
-    }
-
-    const material = await RawMaterialModel.findById(rawMaterial);
-    if (!material) {
-      return res.status(404).send({ message: "Raw Material not found." });
-    }
-
-    // Auto-calculate values for OUT/LOSS if not provided
-    if ((type === "OUT" || type === "LOSS") && unitCost === undefined) {
-      unitCost = material.cost;
-      totalValue = quantity * material.cost;
-    }
-
-    if (type === "OUT" || type === "LOSS") {
-      // If a source location is specified, verify its local stock
-      if (receptionPoint) {
-        const [locAgg] = await WarehouseMovementModel.aggregate([
-          { $match: { rawMaterial: material._id, receptionPoint } },
-          {
-            $group: {
-              _id: null,
-              inQty:  { $sum: { $cond: [{ $eq: ["$type", "IN"]   }, "$quantity", 0] } },
-              outQty: { $sum: { $cond: [{ $in: ["$type", ["OUT", "LOSS"]] }, "$quantity", 0] } },
-            },
-          },
-        ]);
-        const locationQty = locAgg ? locAgg.inQty - locAgg.outQty : 0;
-        if (locationQty < quantity) {
-          return res.status(400).send({
-            message: `Stock insuficiente en "${receptionPoint}". Disponible: ${locationQty} ${material.unit}`,
-          });
-        }
-      } else if (material.quantity < quantity) {
-        return res.status(400).send({
-          message: `Insufficient stock. Available: ${material.quantity} ${material.unit}`,
-        });
-      }
-      material.quantity -= quantity;
-    } else if (type === "IN") {
-      applyIncomingCost(material, quantity, unitCost);
-      material.quantity += quantity;
-    } else {
-      return res.status(400).send({ message: "Invalid movement type." });
-    }
-
-    const movement = new WarehouseMovementModel({
-      type,
-      rawMaterial,
-      quantity,
-      unitCost:       unitCost   !== undefined ? Number(unitCost)   : undefined,
-      totalValue:     totalValue !== undefined ? Number(totalValue) : undefined,
-      provider:       type === "IN"  ? provider       : undefined,
-      entity:         type === "OUT" ? entity         : undefined,
-      receptionPoint: receptionPoint || undefined,
-      user: userId,
-      responsible,
-      observation,
-      date: req.body.date ? new Date(req.body.date) : new Date(),
-      expiryDate: type === "IN" && req.body.expiryDate ? new Date(req.body.expiryDate) : undefined,
-    });
-
-    await Promise.all([movement.save(), material.save()]);
-
-    // Reflejar en Contífico (movimiento-inventario) si el material está vinculado
-    await syncMovementToContifico({
-      movementId: movement._id,
-      material,
-      type,
-      quantity,
-      bodegaName: receptionPoint,
-      description: `App Nicole — ${type === "IN" ? "Ingreso" : type === "LOSS" ? "Baja" : "Egreso"} ${material.name}${observation ? ` · ${observation}` : ""}`,
-    });
-
-    return res.status(201).send({
-      message: "Movement created successfully.",
-      movement,
-      currentStock: material.quantity,
-    });
-  } catch (error) {
+    const { movement, currentStock } = await createManagerMovement(req.body, userId);
+    return res.status(201).send({ message: "Movement created successfully.", movement, currentStock });
+  } catch (error: any) {
+    if (error?.status === 400 || error?.status === 404) return res.status(error.status).send({ message: error.message });
     console.error("Error creating warehouse movement:", error);
     next(error);
   }
@@ -215,126 +124,17 @@ async function getMovements(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-// --- Create Batch ---
+// --- Create Batch --- (stock atómico: o entra todo el lote o no queda nada a medias)
 async function createBatch(req: IAuthRequest, res: Response, next: NextFunction) {
   try {
-    const {
-      type, date, responsible, observation, provider, invoiceRef, invoiceDueDate,
-      receptionPoint, entity, user: bodyUser, items,
-    } = req.body;
-    const userId = req.user?.id || bodyUser;
-
+    const userId = req.user?.id || req.body.user;
     if (!userId) {
       return res.status(401).send({ message: "User authentication required." });
     }
-    if (!type || !items || !Array.isArray(items) || items.length === 0) {
-      return res.status(400).send({ message: "Type and items are required." });
-    }
-    if (type === "IN" && (!invoiceRef || !invoiceDueDate)) {
-      return res.status(400).send({ message: "invoiceRef and invoiceDueDate are required for IN movements." });
-    }
-
-    const batchId = randomUUID();
-    const movementDocs: any[] = [];
-    const materialUpdates: any[] = [];
-
-    for (const item of items) {
-      const { rawMaterial: rawMaterialId, quantity, unitCost, totalValue, receptionPoint: itemReceptionPoint, provider: itemProvider } = item;
-      if (!rawMaterialId || !quantity || quantity <= 0) continue;
-
-      const material = await RawMaterialModel.findById(rawMaterialId);
-      if (!material) {
-        return res.status(404).send({ message: `Raw Material ${rawMaterialId} not found.` });
-      }
-
-      const effectiveReceptionPoint = itemReceptionPoint || receptionPoint;
-      const effectiveProvider = itemProvider || provider;
-      let effectiveUnitCost = unitCost;
-      let effectiveTotalValue = totalValue;
-
-      if ((type === "OUT" || type === "LOSS") && effectiveUnitCost === undefined) {
-        effectiveUnitCost = material.cost;
-        effectiveTotalValue = quantity * material.cost;
-      }
-
-      if (type === "OUT" || type === "LOSS") {
-        if (effectiveReceptionPoint) {
-          const [locAgg] = await WarehouseMovementModel.aggregate([
-            { $match: { rawMaterial: material._id, receptionPoint: effectiveReceptionPoint } },
-            {
-              $group: {
-                _id: null,
-                inQty:  { $sum: { $cond: [{ $eq: ["$type", "IN"] }, "$quantity", 0] } },
-                outQty: { $sum: { $cond: [{ $in: ["$type", ["OUT", "LOSS"]] }, "$quantity", 0] } },
-              },
-            },
-          ]);
-          const locationQty = locAgg ? locAgg.inQty - locAgg.outQty : 0;
-          if (locationQty < quantity) {
-            return res.status(400).send({
-              message: `Stock insuficiente en "${effectiveReceptionPoint}" para ${material.name}. Disponible: ${locationQty} ${material.unit}`,
-            });
-          }
-        } else if (material.quantity < quantity) {
-          return res.status(400).send({
-            message: `Insufficient stock for ${material.name}. Available: ${material.quantity} ${material.unit}`,
-          });
-        }
-        material.quantity -= quantity;
-      } else if (type === "IN") {
-        applyIncomingCost(material, quantity, effectiveUnitCost);
-        material.quantity += quantity;
-      }
-
-      const movement = new WarehouseMovementModel({
-        type,
-        rawMaterial: rawMaterialId,
-        quantity,
-        unitCost:       effectiveUnitCost   !== undefined ? Number(effectiveUnitCost)   : undefined,
-        totalValue:     effectiveTotalValue !== undefined ? Number(effectiveTotalValue) : undefined,
-        provider:       type === "IN"  ? effectiveProvider : undefined,
-        entity:         type === "OUT" ? entity         : undefined,
-        receptionPoint: effectiveReceptionPoint || undefined,
-        user: userId,
-        responsible,
-        observation,
-        date: date ? new Date(date) : new Date(),
-        invoiceRef:     type === "IN" ? invoiceRef     : undefined,
-        invoiceDueDate: type === "IN" ? invoiceDueDate : undefined,
-        isPaid: false,
-        batchId,
-        expiryDate: type === "IN" && item.expiryDate ? new Date(item.expiryDate) : undefined,
-      });
-
-      movementDocs.push(movement);
-      materialUpdates.push(material);
-    }
-
-    await Promise.all([
-      ...movementDocs.map(m => m.save()),
-      ...materialUpdates.map(m => m.save()),
-    ]);
-
-    // Reflejar cada línea en Contífico (solo materiales vinculados)
-    await Promise.all(
-      movementDocs.map((m, i) =>
-        syncMovementToContifico({
-          movementId: m._id,
-          material: materialUpdates[i],
-          type,
-          quantity: m.quantity,
-          bodegaName: m.receptionPoint,
-          description: `App Nicole — ${type === "IN" ? "Ingreso" : "Egreso"} ${materialUpdates[i].name}${invoiceRef ? ` · Fac ${invoiceRef}` : ""}`,
-        })
-      )
-    );
-
-    return res.status(201).send({
-      batchId,
-      movements: movementDocs,
-      count: movementDocs.length,
-    });
-  } catch (error) {
+    const result = await createManagerBatch(req.body, userId);
+    return res.status(201).send(result);
+  } catch (error: any) {
+    if (error?.status === 400 || error?.status === 404) return res.status(error.status).send({ message: error.message });
     console.error("Error creating batch warehouse movements:", error);
     next(error);
   }

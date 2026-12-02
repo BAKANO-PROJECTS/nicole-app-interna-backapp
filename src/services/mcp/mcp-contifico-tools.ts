@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 /** Registro sin inferencia de tipos: con ~20 herramientas, tsc se quedaba sin memoria en Vercel. zod valida igual en ejecución. */
 const reg = (server: unknown) => (server as any).registerTool.bind(server) as (name: string, config: any, cb: (args: any) => Promise<any>) => void;
+import mongoose from "mongoose";
 import { ContificoService } from "../contifico.service";
 import { buildContificoCategoryMaps } from "../../utils/contifico-categorias.util";
 import { masterListService, OUTSIDE_MASTER_LIST } from "../master-list.service";
@@ -68,34 +69,81 @@ function checkRange(desde: string, hasta: string) {
   if (days > 62) throw new Error("Máximo 62 días por consulta (Contífico responde lento con rangos grandes).");
 }
 
+/** Un renglón vendido de un día, tal cual Contífico (sin traducir a la lista: eso se hace al leer). */
+interface SoldDayRow { pid: string | null; nombre: string; cantidad: number; venta: number; facturas: number }
+
+const SOLD_TODAY_MS = 30 * 60 * 1000; // hoy: se vuelve a pedir a Contífico cada 30 min
+const ecToday = () => new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
+function daysBetween(desde: string, hasta: string): string[] {
+  const out: string[] = [];
+  for (let d = new Date(`${desde}T12:00:00Z`); d <= new Date(`${hasta}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + 1)) out.push(d.toISOString().slice(0, 10));
+  return out;
+}
+
 /**
- * Lista maestra (P4g/P4m, Operaciones 30/11/2026): ranking de lo FACTURADO en Contífico, agrupado por código,
- * con el nombre y la categoría de la lista de Ricardo; lo que no está en la lista sale como "Fuera de la lista".
- * Sin Delivery. Las reposiciones internas no se facturan, así que no cuentan como venta.
+ * Lo facturado de UN día en Contífico, guardado en Mongo (colección contifico_sold_cache), como las ventas del
+ * POS (revisión de Diego, #102): un día cerrado bajado después de las 06:00 del día siguiente ya no se vuelve a
+ * pedir; el de hoy, cada 30 min. Así el conector no le pega a Contífico en cada pregunta. Un día por consulta
+ * (los rangos largos dan timeout en Contífico).
  */
-export async function soldByCode(src: "nicole" | "sucree", desde: string, hasta: string) {
-  const [docs, maps] = await Promise.all([
-    documents(src, desde, hasta, "FAC"),
-    buildContificoCategoryMaps(services[src]),
-  ]);
-  const index = await masterListService.getIndex(src, maps);
-  const acc = new Map<string, { codigo: string | null; producto: string; lista: string; nombre_contifico: string; cantidad: number; venta_sin_iva: number; facturas: Set<string> }>();
-  for (const d of docs.filter((x: any) => !x.anulado)) {
+async function soldDay(src: "nicole" | "sucree", day: string): Promise<SoldDayRow[]> {
+  const key = `${src}|${day}`;
+  // Si la caché no se puede leer o escribir, se sigue con Contífico (nunca falla por la caché).
+  const col = () => mongoose.connection.collection<any>("contifico_sold_cache");
+  let doc: any = null;
+  try {
+    doc = await col().findOne({ _id: key });
+  } catch { /* sin caché */ }
+  if (doc?.fetchedAt) {
+    const at = new Date(doc.fetchedAt).getTime();
+    const cierre = Date.parse(`${day}T11:00:00Z`) + 86_400_000; // 06:00 EC del día siguiente
+    if ((day < ecToday() && at >= cierre) || Date.now() - at < SOLD_TODAY_MS) return doc.rows as SoldDayRow[];
+  }
+  const docs = (await documents(src, day, day, "FAC")).filter((d: any) => !d.anulado);
+  const acc = new Map<string, SoldDayRow & { ids: Set<string> }>();
+  for (const d of docs) {
     for (const it of d.detalles || []) {
       const nombre = String(it.producto_nombre || "").trim();
-      if (/^(delivery|env[ií]o)\b/i.test(nombre)) continue;
-      const r = index.resolve({ contificoId: it.producto_id || null, name: nombre });
-      const k = r.code ? `c:${r.code.toLowerCase()}` : `n:${nombre.toLowerCase()}`;
-      const row = acc.get(k) || { codigo: r.code, producto: r.name, lista: r.inList ? r.category : OUTSIDE_MASTER_LIST, nombre_contifico: r.code ? (maps.nameByCode.get(r.code) || nombre) : nombre, cantidad: 0, venta_sin_iva: 0, facturas: new Set<string>() };
+      const pid = it.producto_id ? String(it.producto_id) : null;
+      const k = pid ? `id:${pid}` : `n:${nombre.toLowerCase()}`;
+      const row = acc.get(k) || { pid, nombre, cantidad: 0, venta: 0, facturas: 0, ids: new Set<string>() };
       row.cantidad = num(row.cantidad + Number(it.cantidad));
-      row.venta_sin_iva = num(row.venta_sin_iva + Number(it.base_gravable || 0) + Number(it.base_cero || 0));
-      row.facturas.add(String(d.id));
+      row.venta = num(row.venta + Number(it.base_gravable || 0) + Number(it.base_cero || 0));
+      row.ids.add(String(d.id));
       acc.set(k, row);
     }
   }
-  return [...acc.values()]
-    .map(({ facturas, ...r }) => ({ empresa: label[src], ...r, facturas: facturas.size }))
-    .sort((a, b) => b.cantidad - a.cantidad);
+  const rows: SoldDayRow[] = [...acc.values()].map(({ ids, ...r }) => ({ ...r, facturas: ids.size }));
+  try {
+    await col().updateOne({ _id: key }, { $set: { rows, fetchedAt: new Date() } }, { upsert: true });
+  } catch { /* sin caché */ }
+  return rows;
+}
+
+/**
+ * Lista maestra (P4g/P4m, Operaciones 30/11/2026): ranking de lo FACTURADO en Contífico, agrupado por código,
+ * con el nombre y la categoría de la lista de Ricardo; lo que no está en la lista sale como "Fuera de la lista".
+ * Sin Delivery. Las reposiciones internas no se facturan, así que no cuentan como venta. Los días salen de la
+ * caché de soldDay; la traducción a la lista se hace al leer (siempre con los nombres actuales).
+ */
+export async function soldByCode(src: "nicole" | "sucree", desde: string, hasta: string) {
+  const days = daysBetween(desde, hasta);
+  const perDay: SoldDayRow[][] = [];
+  for (let i = 0; i < days.length; i += 4) perDay.push(...(await Promise.all(days.slice(i, i + 4).map((d) => soldDay(src, d)))));
+  const maps = await buildContificoCategoryMaps(services[src]);
+  const index = await masterListService.getIndex(src, maps);
+  const acc = new Map<string, { codigo: string | null; producto: string; lista: string; nombre_contifico: string; cantidad: number; venta_sin_iva: number; facturas: number }>();
+  for (const r of perDay.flat()) {
+    if (/^(delivery|env[ií]o)\b/i.test(r.nombre)) continue;
+    const m = index.resolve({ contificoId: r.pid, name: r.nombre });
+    const k = m.code ? `c:${m.code.toLowerCase()}` : `n:${r.nombre.toLowerCase()}`;
+    const row = acc.get(k) || { codigo: m.code, producto: m.name, lista: m.inList ? m.category : OUTSIDE_MASTER_LIST, nombre_contifico: m.code ? (maps.nameByCode.get(m.code) || r.nombre) : r.nombre, cantidad: 0, venta_sin_iva: 0, facturas: 0 };
+    row.cantidad = num(row.cantidad + r.cantidad);
+    row.venta_sin_iva = num(row.venta_sin_iva + r.venta);
+    row.facturas += r.facturas;
+    acc.set(k, row);
+  }
+  return [...acc.values()].map((r) => ({ empresa: label[src], ...r })).sort((a, b) => b.cantidad - a.cantidad);
 }
 
 export function registerContificoTools(server: McpServer) {
