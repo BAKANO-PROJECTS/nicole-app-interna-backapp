@@ -21,8 +21,18 @@ export interface IWarehouseMovement extends Document {
   expiryDate?: Date; // For IN — fecha de caducidad del lote recibido
   // Sincronización con Contífico (movimiento-inventario)
   contificoMovementId?: string;
-  contificoSyncStatus?: "SYNCED" | "ERROR" | "SKIPPED";
+  /**
+   * PENDING = enviado, esperando respuesta · SYNCED = creado en Contífico · ERROR = Contífico respondió con error
+   * (no se creó) · TIMEOUT = se envió y no hubo respuesta (puede existir: el barrido lo busca antes de reintentar)
+   * · SKIPPED = material sin vínculo con Contífico.
+   */
+  contificoSyncStatus?: "PENDING" | "SYNCED" | "ERROR" | "TIMEOUT" | "SKIPPED";
   contificoSyncError?: string;
+  contificoRef?: string; // "Ref <id del movimiento>", va en la descripción para buscarlo en Contífico
+  contificoDescription?: string; // descripción enviada (el reintento manda la misma)
+  contificoBodega?: string; // bodega pedida (el reintento usa la misma)
+  contificoSyncAt?: Date; // último intento
+  contificoAttempts?: number;
 }
 
 const WarehouseMovementSchema = new Schema<IWarehouseMovement>(
@@ -90,8 +100,13 @@ const WarehouseMovementSchema = new Schema<IWarehouseMovement>(
     company:        { type: String, enum: ["nicole", "sucree"], index: true },
     expiryDate:     { type: Date, index: true },
     contificoMovementId: { type: String, trim: true },
-    contificoSyncStatus: { type: String, enum: ["SYNCED", "ERROR", "SKIPPED"] },
+    contificoSyncStatus: { type: String, enum: ["PENDING", "SYNCED", "ERROR", "TIMEOUT", "SKIPPED"], index: true },
     contificoSyncError:  { type: String, trim: true },
+    contificoRef:        { type: String, trim: true },
+    contificoDescription: { type: String, trim: true },
+    contificoBodega:     { type: String, trim: true },
+    contificoSyncAt:     { type: Date },
+    contificoAttempts:   { type: Number, default: 0 },
   },
   {
     timestamps: true,
