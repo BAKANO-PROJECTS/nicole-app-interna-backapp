@@ -4,6 +4,7 @@ import { NOT_DISCARDED } from "../utils/reserva";
 import { addDaysStr, buildFutureSales, RESTOCK_CHANNELS, type FutureSalesResult } from "../utils/future-sales.util";
 import { ContificoService } from "./contifico.service";
 import { buildContificoCategoryMaps, resolveProduct } from "../utils/contifico-categorias.util";
+import { masterListService } from "./master-list.service";
 import { normalizeString } from "../utils/string.utils";
 
 
@@ -41,9 +42,17 @@ export class FutureSalesService {
 
     // Orden 8: un renglón por código de Contífico (contifico_id del producto o el nombre resuelto)
     const [mapsNicole, mapsSucree] = await Promise.all([buildContificoCategoryMaps(this.nicole), buildContificoCategoryMaps(this.sucree)]);
+    // Lista maestra (P4h): el nombre que se muestra es el de la lista de Ricardo (si está); si no, el de Contífico.
+    const [idxNicole, idxSucree] = await Promise.all([
+      masterListService.getIndex("nicole", mapsNicole).catch(() => null),
+      masterListService.getIndex("sucree", mapsSucree).catch(() => null),
+    ]);
     return buildFutureSales(orders as any[], from, (p, order) => {
-      const r = resolveProduct(order.contificoSource === "sucree" ? mapsSucree : mapsNicole, p.name, p.contifico_id);
-      return { key: r.codigo ? `${order.contificoSource === "sucree" ? "s" : "n"}#${r.codigo}` : normalizeString(String(p.name || "")).replace(/\s+/g, " "), name: r.nombre };
+      const sucree = order.contificoSource === "sucree";
+      const r = resolveProduct(sucree ? mapsSucree : mapsNicole, p.name, p.contifico_id);
+      const idx = sucree ? idxSucree : idxNicole;
+      const listed = r.codigo && idx ? idx.byCode.get(r.codigo.toLowerCase()) : undefined;
+      return { key: r.codigo ? `${sucree ? "s" : "n"}#${r.codigo}` : normalizeString(String(p.name || "")).replace(/\s+/g, " "), name: listed?.name || r.nombre };
     });
   }
 }

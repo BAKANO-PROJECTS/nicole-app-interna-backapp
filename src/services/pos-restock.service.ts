@@ -1147,7 +1147,7 @@ export class POSRestockService {
   async getInitialInventory(branch: string, date: string) {
     const day = parseDateStr(date);
     const saved: any = await models.initialInventories.findOne({ branch: branchMatch(branch), date: day }).lean();
-    if (saved) return { exists: true, ...saved, date: toDateStr(new Date(saved.date)) };
+    if (saved) return { exists: true, ...saved, items: await this.withMasterOrder(branch, saved.items || []), date: toDateStr(new Date(saved.date)) };
 
     const prev = new Date(day);
     prev.setUTCDate(prev.getUTCDate() - 1);
@@ -1162,7 +1162,7 @@ export class POSRestockService {
     const items = [...names]
       .sort((a, b) => a[0].localeCompare(b[0], "es"))
       .map(([productName, unit]) => ({ productName, unit, quantity: prevByName.get(productName) ?? null }));
-    return { exists: false, branch, date, items, suggestedFromClosing: !!prevEntry };
+    return { exists: false, branch, date, items: await this.withMasterOrder(branch, items, objectives || []), suggestedFromClosing: !!prevEntry };
   }
 
   /**
@@ -1241,6 +1241,32 @@ export class POSRestockService {
       };
     } catch {
       return () => null;
+    }
+  }
+
+  /**
+   * Lista maestra (P4l): en las islas de una empresa con lista, los productos del inventario inicial van en el orden
+   * de la lista de Ricardo con su nombre (`masterName`, solo para mostrar) y su código; suministros y lo que no está,
+   * al final por nombre. `productName` sigue siendo la llave. Si algo falla, el orden de siempre.
+   */
+  private async withMasterOrder<T extends { productName: string }>(branch: string, items: T[], objectives?: any[]): Promise<Array<T & { masterName?: string; code?: string | null }>> {
+    try {
+      if (!items.length || !(await usesMasterList(branch))) return items;
+      const company = await companyOfBranch(branch);
+      const index = await masterListService.getIndex(company);
+      const objs = objectives || ((await models.posStockObjectives.find({ branch: branchMatch(branch) }).lean()) as any[]);
+      const byName = new Map<string, any>(objs.map((o: any) => [o.productName, o]));
+      return items
+        .map((it) => {
+          const o = byName.get(it.productName);
+          if (o?.isGeneral) return { item: { ...it }, r: null };
+          const r = index.resolve({ contificoId: o?.contificoId || null, name: it.productName });
+          return { item: { ...it, masterName: r.name, code: r.code }, r };
+        })
+        .sort((a, b) => (a.r ? compareMaster(a.r, b.r || { categoryIndex: 1e9, position: 0, name: "" } as any) : b.r ? 1 : 0) || a.item.productName.localeCompare(b.item.productName, "es"))
+        .map((x) => x.item);
+    } catch {
+      return items;
     }
   }
 
