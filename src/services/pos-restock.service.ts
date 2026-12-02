@@ -466,12 +466,42 @@ export class POSRestockService {
       ordersCount: data.ordersCount,
     }));
 
+    // Lista maestra P3h: con el interruptor de la isla encendido, cada producto lleva su nombre, categoría y
+    // orden de la lista de Ricardo (para mostrar y agrupar). productName sigue siendo la llave del cierre y de
+    // la venta; nada de lo que se guarda cambia. Ante cualquier error, el cierre sale como hoy.
+    let master = false;
+    try {
+      if (await masterSwitchService.isOnForBranch(branch)) {
+        const company = await companyOfBranch(branch);
+        const index = await masterListService.getIndex(company);
+        const byName = new Map<string, any>((filteredObjectives as any[]).map((o) => [o.productName, o]));
+        for (const it of items as any[]) {
+          if (it.isGeneral) continue;
+          const r = index.resolve({ contificoId: byName.get(it.productName)?.contificoId || null, name: it.productName });
+          Object.assign(it, {
+            code: r.code,
+            masterName: r.name,
+            masterCategory: r.category,
+            masterCategoryIndex: r.categoryIndex,
+            masterPosition: r.position,
+            masterInList: r.inList,
+            masterActive: r.active,
+          });
+        }
+        master = true;
+      }
+    } catch (err) {
+      console.warn("Cierre: no se pudo aplicar la lista maestra; sale como hoy.", err);
+      master = false;
+    }
+
     return {
       branch,
       formDate: formDateStr,
       targetDate: targetDateStr,
       items,
       upcomingOrders,
+      master,
     };
   }
 
@@ -1179,6 +1209,8 @@ export class POSRestockService {
         code: p.code,
         name: p.name,
         category: p.category,
+        categoryIndex: p.categoryIndex,
+        position: p.position,
         contificoId: idByCode.get(p.code.toLowerCase())!,
         contificoName: maps.nameByCode.get(p.code) || p.name,
       }));

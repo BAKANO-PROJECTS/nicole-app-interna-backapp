@@ -187,6 +187,24 @@ export class MasterSwitchService {
     if (!branch || isCdpBranch(branch.name)) throw badRequest("Elige una isla activa.");
     if ((normalizeCompany(branch.company) || "nicole") !== company) throw badRequest(`${branch.name} no es una isla de esta empresa.`);
     const on = body?.on === true;
+    // P3f: solo se enciende si "Revisar diferencias" está en cero para esa isla (todo lo que tiene la isla
+    // está en la lista o marcado "no se produce en planta"). Apagar siempre se puede.
+    if (on) {
+      const diffs: any = await inventoryService.catalogDifferences(company);
+      if (!diffs.contificoOk) {
+        throw badRequest("Contífico no respondió y no se puede revisar la isla. Intenta de nuevo en unos minutos.");
+      }
+      const pending = (diffs.pending || []).filter((d: any) =>
+        (d.branches || []).some((b: string) => normalizeString(b) === normalizeString(branch.name))
+      );
+      if (pending.length) {
+        const names = pending.slice(0, 5).map((d: any) => d.name).join(", ");
+        throw badRequest(
+          `${branch.name} todavía tiene ${pending.length} producto(s) por decidir en "Revisar diferencias" (${names}${pending.length > 5 ? "…" : ""}). ` +
+            `Déjalo en cero y vuelve a encender.`
+        );
+      }
+    }
     // Si el catálogo de la empresa aún no existe, se crea con su lista inicial (no con upsert: quedaría vacío).
     await inventoryService.getCatalog(company);
     await models.inventoryCatalogs.updateOne(
