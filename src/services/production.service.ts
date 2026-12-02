@@ -5,6 +5,7 @@ import { getECDateRange, getEcuadorNow } from "../utils/date.utils";
 import { NOT_DISCARDED } from "../utils/reserva";
 import { Branch } from "../models/branch.model";
 import { exactNameRegex, isCdpBranch } from "../utils/branch-company";
+import { companyOfOrder, masterListService, MasterIndex } from "./master-list.service";
 
 /**
  * Orden de reparto de la reposición: "Primera Entrega" primero, luego las siguientes.
@@ -947,7 +948,7 @@ export class ProductionService {
    */
   async registerDispatchProgress(
     destination: string,
-    items: { name: string; quantity: number }[],
+    items: { name: string; quantity: number; code?: string | null }[],
     date?: string,
     reportedBy = "Producción"
   ) {
@@ -998,6 +999,29 @@ export class ProductionService {
       m.set(product, (m.get(product) || 0) + qty);
     };
 
+    // Lista maestra P3a–3b: el envío puede traer el código de Contífico del producto (`code`). Con código, se
+    // reparte entre todos los productos de los pedidos que tengan ese código (por su contifico_id o, si no,
+    // por su nombre); sin código, por nombre exacto, como siempre. El nombre guardado en el pedido no cambia.
+    const codeKeyOf = (c: unknown) => String(c ?? "").trim().toLowerCase();
+    const withCode = items.some((it) => codeKeyOf(it.code));
+    const productCode = new Map<any, string>();
+    if (withCode) {
+      const indexes = new Map<string, Promise<MasterIndex>>();
+      for (const order of orders) {
+        const company = companyOfOrder(order as any);
+        if (!indexes.has(company)) indexes.set(company, masterListService.getIndex(company));
+        const index = await indexes.get(company)!;
+        for (const p of order.products as any[]) {
+          const code = index.codeOf({ contificoId: p.contifico_id, name: p.name });
+          if (code) productCode.set(p, codeKeyOf(code));
+        }
+      }
+    }
+    const matches = (item: { name: string; code?: string | null }, p: any) => {
+      const code = codeKeyOf(item.code);
+      return code ? productCode.get(p) === code : p.name === item.name;
+    };
+
     const results: any[] = [];
     for (const item of items) {
       const quantity = Math.max(0, Math.round(Number(item.quantity) || 0));
@@ -1005,15 +1029,20 @@ export class ProductionService {
       let lastWithProduct: { order: any; product: any } | null = null;
 
       for (const order of orders) {
-        const product = order.products.find((p: any) => p.name === item.name);
-        if (!product) continue;
-        lastWithProduct = { order, product };
-        if (left <= 0) continue;
-        const already = sentOf(order, product) + (plan.get(order)?.get(product) || 0);
-        const take = Math.min(Math.max(0, product.quantity - already), left);
-        if (take > 0) {
-          add(order, product, take);
-          left -= take;
+        // Sin código: el primer producto del pedido con ese nombre (igual que antes). Con código: todos los
+        // productos del pedido con ese código (una isla puede tener dos nombres para el mismo código).
+        const products = codeKeyOf(item.code)
+          ? order.products.filter((p: any) => matches(item, p))
+          : order.products.filter((p: any) => p === order.products.find((q: any) => matches(item, q)));
+        for (const product of products) {
+          lastWithProduct = { order, product };
+          if (left <= 0) continue;
+          const already = sentOf(order, product) + (plan.get(order)?.get(product) || 0);
+          const take = Math.min(Math.max(0, product.quantity - already), left);
+          if (take > 0) {
+            add(order, product, take);
+            left -= take;
+          }
         }
       }
 
@@ -1025,7 +1054,7 @@ export class ProductionService {
         left = 0;
       }
 
-      results.push({ item: item.name, requested: quantity, distributed: quantity - left, excess, remaining: left });
+      results.push({ item: item.name || String(item.code || ""), requested: quantity, distributed: quantity - left, excess, remaining: left });
     }
 
     for (const [order, productQty] of plan) {

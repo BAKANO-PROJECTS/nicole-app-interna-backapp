@@ -9,7 +9,8 @@ import { normalizeString } from "../utils/string.utils";
 import { buildContificoCategoryMaps, resolveProduct } from "../utils/contifico-categorias.util";
 import { receptionDayOf, receptionCandidatesQuery } from "../utils/reception-day.util";
 import { NOT_DISCARDED } from "../utils/reserva";
-import { BranchCompany, normalizeCompany, REQUISITION_BRAND } from "../utils/branch-company";
+import { BranchCompany, normalizeCompany, REQUISITION_BRAND, companyOfBranch } from "../utils/branch-company";
+import { masterListService, usesMasterList, compareMaster, OUTSIDE_MASTER_LIST } from "./master-list.service";
 
 // Day-of-week index (getUTCDay) → objectives key
 const DOW_KEYS: (keyof WeeklyObjectives)[] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -465,12 +466,42 @@ export class POSRestockService {
       ordersCount: data.ordersCount,
     }));
 
+    // Lista maestra P3h: en las islas de una empresa con lista, cada producto lleva su nombre, categoría y
+    // orden de la lista de Ricardo (para mostrar y agrupar). productName sigue siendo la llave del cierre y de
+    // la venta; nada de lo que se guarda cambia. Ante cualquier error, el cierre sale como hoy.
+    let master = false;
+    try {
+      if (await usesMasterList(branch)) {
+        const company = await companyOfBranch(branch);
+        const index = await masterListService.getIndex(company);
+        const byName = new Map<string, any>((filteredObjectives as any[]).map((o) => [o.productName, o]));
+        for (const it of items as any[]) {
+          if (it.isGeneral) continue;
+          const r = index.resolve({ contificoId: byName.get(it.productName)?.contificoId || null, name: it.productName });
+          Object.assign(it, {
+            code: r.code,
+            masterName: r.name,
+            masterCategory: r.category,
+            masterCategoryIndex: r.categoryIndex,
+            masterPosition: r.position,
+            masterInList: r.inList,
+            masterActive: r.active,
+          });
+        }
+        master = true;
+      }
+    } catch (err) {
+      console.warn("Cierre: no se pudo aplicar la lista maestra; sale como hoy.", err);
+      master = false;
+    }
+
     return {
       branch,
       formDate: formDateStr,
       targetDate: targetDateStr,
       items,
       upcomingOrders,
+      master,
     };
   }
 
@@ -523,6 +554,9 @@ export class POSRestockService {
       objectiveMap[obj.productName] = obj;
     }
 
+    // Lista maestra P3d: el código de Contífico de cada producto queda guardado al lado del nombre (solo informa).
+    const codeOf = await this.productCodeLookup(company, objectives as any[]);
+
     // 1. Process Detailed Losses
     const lossRecords: any[] = [];
     for (const item of items) {
@@ -531,6 +565,7 @@ export class POSRestockService {
           lossRecords.push({
             branch,
             productName: item.productName,
+            code: codeOf(item.productName),
             quantity: loss.quantity,
             reason: loss.reason,
             category: loss.category,
@@ -564,6 +599,7 @@ export class POSRestockService {
 
       return {
         productName: item.productName,
+        code: codeOf(item.productName),
         unit: obj?.unit || "unidad",
         isGeneral: obj?.isGeneral || false,
         category: obj?.category || "Producción",
@@ -1129,6 +1165,85 @@ export class POSRestockService {
     return { exists: false, branch, date, items, suggestedFromClosing: !!prevEntry };
   }
 
+  /**
+   * Configuración Stock con la lista maestra (P3g). Si la empresa de la isla todavía no tiene lista
+   * (o algo falla), `on: false` y la pantalla sigue como antes.
+   * - Cada producto configurado se une a su código (contificoId de Configuración Stock o nombre) y se
+   *   muestra con el nombre, la categoría y el orden de la lista de Ricardo. El nombre guardado
+   *   (`productName`, llave del cierre y de la reposición) no cambia.
+   * - Lo que no coincide va a "Fuera de la lista" (no se borra). Los suministros, aparte, igual que hoy.
+   * - `available`: productos ACTIVOS de la lista que la isla todavía no tiene, para "Agregar Producto".
+   *   Se guardan con el nombre y el id de Contífico (como hoy), para que Operaciones y el despacho
+   *   sigan cruzando igual.
+   */
+  async getMasterConfig(branch: string) {
+    const on = await usesMasterList(branch);
+    if (!on) return { on: false as const };
+    const company = await companyOfBranch(branch);
+    const maps = await masterListService.contificoMaps(company);
+    const index = await masterListService.getIndex(company, maps);
+    const objectives = (await models.posStockObjectives.find({ branch: branchMatch(branch) }).lean()) as any[];
+
+    const configuredCodes = new Set<string>();
+    const rows = objectives.map((o) => {
+      if (o.isGeneral) {
+        return { productName: o.productName, code: null, name: o.productName, category: "Suministros", inList: false, supply: true, active: true };
+      }
+      const r = index.resolve({ contificoId: o.contificoId || null, name: o.productName });
+      if (r.code) configuredCodes.add(r.code.toLowerCase());
+      return { productName: o.productName, code: r.code, name: r.name, category: r.category, inList: r.inList, supply: false, active: r.active, _r: r };
+    });
+    const products = rows
+      .filter((r) => !r.supply)
+      .sort((a: any, b: any) => compareMaster(a._r, b._r))
+      .map(({ _r, ...r }: any) => r);
+    const supplies = rows.filter((r) => r.supply).sort((a, b) => a.name.localeCompare(b.name, "es"));
+
+    // Id de Contífico de cada código (para guardar el producto nuevo igual que hoy).
+    const idByCode = new Map<string, string>();
+    for (const [id, code] of maps.codeById) if (!idByCode.has(code.toLowerCase())) idByCode.set(code.toLowerCase(), id);
+    const available = [...index.byCode.values()]
+      .filter((p) => p.active && !configuredCodes.has(p.code.toLowerCase()) && idByCode.has(p.code.toLowerCase()))
+      .sort((a, b) => a.position - b.position)
+      .map((p) => ({
+        code: p.code,
+        name: p.name,
+        category: p.category,
+        categoryIndex: p.categoryIndex,
+        position: p.position,
+        contificoId: idByCode.get(p.code.toLowerCase())!,
+        contificoName: maps.nameByCode.get(p.code) || p.name,
+      }));
+
+    return {
+      on: true as const,
+      company,
+      categories: [...index.categories, OUTSIDE_MASTER_LIST],
+      products: [...products, ...supplies],
+      available,
+    };
+  }
+
+  /**
+   * Lista maestra P3d: código de Contífico de un producto de la isla, para guardarlo al lado del nombre.
+   * Usa el producto de Contífico vinculado en Configuración Stock (contificoId) y, si no, el nombre
+   * (Contífico o alias). Suministros manuales y lo que no se encuentra: null. Nunca falla: si Contífico
+   * no responde, todo queda en null y el cierre se guarda igual que siempre.
+   */
+  private async productCodeLookup(company: BranchCompany, objectives: any[]): Promise<(productName: string) => string | null> {
+    try {
+      const maps = await masterListService.contificoMaps(company);
+      const byName = new Map<string, any>(objectives.map((o) => [o.productName, o]));
+      return (productName: string) => {
+        const obj = byName.get(productName);
+        if (obj?.isGeneral) return null;
+        return resolveProduct(maps, productName, obj?.contificoId || null).codigo;
+      };
+    } catch {
+      return () => null;
+    }
+  }
+
   /** Guarda (o reemplaza) el inventario inicial de una sucursal y día. */
   async saveInitialInventory(data: { branch: string; date: string; items: any[]; note?: string; user: string }) {
     const day = parseDateStr(data.date);
@@ -1143,6 +1258,10 @@ export class POSRestockService {
     if (!items.length) throw Object.assign(new Error("Agrega al menos un producto."), { status: 400 });
     const bad = items.find((i) => !Number.isFinite(i.quantity) || i.quantity < 0);
     if (bad) throw Object.assign(new Error(`Cantidad inválida en "${bad.productName}".`), { status: 400 });
+    // Lista maestra P3d: código de Contífico al lado del nombre (solo informa).
+    const objectivesForCodes = (await models.posStockObjectives.find({ branch: branchMatch(data.branch) }).lean()) as any[];
+    const codeOf = await this.productCodeLookup(await companyOfBranch(data.branch), objectivesForCodes);
+    for (const it of items as any[]) it.code = codeOf(it.productName);
     const existing: any = await models.initialInventories.findOne({ branch: branchMatch(data.branch), date: day });
     if (existing) {
       existing.items = items;

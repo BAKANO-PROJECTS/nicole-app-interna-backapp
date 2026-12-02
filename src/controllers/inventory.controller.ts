@@ -145,3 +145,4 @@ export async function createInventoryUtensil(req: Request, res: Response): Promi
     fail(res, error, "No se pudo agregar el utensilio.");
   }
 }
+
