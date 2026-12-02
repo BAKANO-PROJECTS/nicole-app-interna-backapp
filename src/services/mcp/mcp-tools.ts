@@ -6,7 +6,8 @@ import { registerCrmTools } from "./mcp-crm-tools";
 
 /** Registro sin inferencia de tipos: con ~20 herramientas, tsc se quedaba sin memoria en Vercel. zod valida igual en ejecución. */
 const reg = (server: unknown) => (server as any).registerTool.bind(server) as (name: string, config: any, cb: (args: any) => Promise<any>) => void;
-import { registerContificoTools } from "./mcp-contifico-tools";
+import { registerContificoTools, soldByCode } from "./mcp-contifico-tools";
+import { resolveMasterRows } from "../master-list.service";
 
 /**
  * Herramientas de SOLO LECTURA del conector de Claude sobre los pedidos de Nicole y Sucrée
@@ -207,30 +208,31 @@ export function buildMcpServer(userEmail: string) {
     "productos_mas_vendidos",
     {
       title: "Productos más vendidos",
-      description: "Ranking de productos por cantidad vendida en un rango (sin anulados ni cortesías). Montos sin IVA.",
+      description:
+        "Ranking de lo FACTURADO en Contífico (venta real: islas, online y CDP; sin reposiciones internas ni Delivery) entre dos fechas, " +
+        "agrupado por código con el nombre y la categoría de la lista de producto terminado de Ricardo (lo que no está: \"Fuera de la lista\"). " +
+        "Máx. 31 días. Montos sin IVA. La fecha es la de emisión de la factura (fecha_por se ignora). Para solo venta online, filtra por la caja con contifico_ventas.",
       inputSchema: { desde: YMD, hasta: YMD, marca: Marca, fecha_por: FechaPor, limite: z.number().int().min(1).max(100).default(20) },
       annotations: READ_ONLY,
     },
-    async ({ desde, hasta, marca, fecha_por, limite }: any) => {
-      const rows = await models.orders.aggregate([
-        { $match: { ...range(desde, hasta, fecha_por), ...brandFilter(marca), ...NOT_VOID } },
-        { $unwind: "$products" },
-        { $match: { "products.isCourtesy": { $ne: true }, "products.name": { $not: /delivery|env[ií]o/i } } },
-        {
-          $group: {
-            _id: "$products.name",
-            cantidad: { $sum: "$products.quantity" },
-            ventas_sin_iva: { $sum: { $multiply: ["$products.quantity", "$products.price"] } },
-            pedidos: { $sum: 1 },
-          },
-        },
-        { $sort: { cantidad: -1 } },
-        { $limit: limite },
-      ]);
-      return json({
-        rango: { desde, hasta, fecha_por, marca },
-        productos: rows.map((r: any) => ({ producto: r._id, cantidad: r.cantidad, pedidos: r.pedidos, ventas_sin_iva: money(r.ventas_sin_iva) })),
-      });
+    async ({ desde, hasta, marca, limite }: any) => {
+      const days = (Date.parse(hasta) - Date.parse(desde)) / 86400000;
+      if (!(days >= 0)) return json({ error: "La fecha 'desde' es posterior a 'hasta'." });
+      if (days > 31) return json({ error: "Máximo 31 días por consulta (decisión de Operaciones, 30/11/2026)." });
+      try {
+        const srcs: Array<"nicole" | "sucree"> = marca === "nicole" ? ["nicole"] : marca === "sucree" ? ["sucree"] : ["nicole", "sucree"];
+        const rows = (await Promise.all(srcs.map((s) => soldByCode(s, desde, hasta)))).flat().sort((a, b) => b.cantidad - a.cantidad);
+        return json({
+          rango: { desde, hasta, marca },
+          fuente: "Contífico (facturado), agrupado por código con la lista de Ricardo",
+          productos: rows.slice(0, limite).map((r) => ({
+            producto: r.producto, codigo: r.codigo, lista: r.lista, empresa: r.empresa,
+            cantidad: r.cantidad, facturas: r.facturas, ventas_sin_iva: r.venta_sin_iva, nombre_contifico: r.nombre_contifico,
+          })),
+        });
+      } catch (e) {
+        return json({ error: `No pude leer Contífico: ${(e as Error).message}` });
+      }
     }
   );
 
@@ -402,6 +404,27 @@ export function buildMcpServer(userEmail: string) {
           .slice(0, MAX)
           .map((i: any) => ({ producto: i.productName, cantidad: i.bajas, nota: i.bajasNote || null }));
       }
+
+      // Lista maestra (P4m): cada producto con el nombre de la lista de Ricardo de la empresa del local (y su código).
+      try {
+        const branchDocs = (await models.branches.find().select("name company").lean()) as any[];
+        const companyOf = (b: string) => (branchDocs.find((x) => String(x.name).toLowerCase() === String(b).toLowerCase())?.company === "sucree" ? "sucree" : "nicole");
+        for (const L of Object.values(locales) as any[]) {
+          const company = companyOf(L.sucursal);
+          const lists: any[][] = [L.despacho?.anomalias || [], L.cierre?.bajas || [], ...(L.recepcion?.anomalias ? [L.recepcion.anomalias] : [])];
+          const names = new Set<string>();
+          for (const list of lists) for (const a of list) if (a?.producto) names.add(String(a.producto));
+          for (const n of L.cierre?.productos_sin_reporte || []) names.add(String(n));
+          const arr = [...names];
+          const rows = await resolveMasterRows(arr.map((name) => ({ name, company })));
+          const by = new Map(arr.map((n, i) => [n, rows[i]]));
+          for (const list of lists) for (const a of list) {
+            const r = a?.producto ? by.get(String(a.producto)) : undefined;
+            if (r) { a.producto = r.name; a.codigo = r.code; }
+          }
+          if (L.cierre?.productos_sin_reporte) L.cierre.productos_sin_reporte = L.cierre.productos_sin_reporte.map((n: string) => by.get(n)?.name || n);
+        }
+      } catch { /* si la lista falla, los nombres quedan como estaban */ }
 
       return json({
         fecha,
