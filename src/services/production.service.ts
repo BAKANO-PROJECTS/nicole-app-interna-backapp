@@ -5,6 +5,8 @@ import { getECDateRange, getEcuadorNow } from "../utils/date.utils";
 import { NOT_DISCARDED } from "../utils/reserva";
 import { Branch } from "../models/branch.model";
 import { exactNameRegex, isCdpBranch } from "../utils/branch-company";
+import { companyOfOrder, masterListService, MasterIndex } from "./master-list.service";
+import { models } from "../models";
 
 /**
  * Orden de reparto de la reposición: "Primera Entrega" primero, luego las siguientes.
@@ -141,7 +143,13 @@ export class ProductionService {
     );
   }
 
-  async getAggregatedItems(bucket?: 'delayed' | 'today' | 'tomorrow' | 'future', source?: 'nicole' | 'sucree') {
+  /**
+   * `master` (lista maestra P4a, Pantalla Cocina): mismos productos y cantidades, pero cada fila se arma por
+   * código de Contífico y lleva el nombre, la categoría y el orden de la lista de Ricardo de su empresa.
+   * Los suministros de las islas van juntos en "Suministros · informativo"; lo que no está en la lista, en
+   * "Fuera de la lista". Sin `master`, todo exactamente como antes.
+   */
+  async getAggregatedItems(bucket?: 'delayed' | 'today' | 'tomorrow' | 'future', source?: 'nicole' | 'sucree', master = false) {
     // 0. Fetch Contifico Data (Categories & Products) for mapping
     // Ideally cached, but for now we fetch fresh or assume efficient enough
     const contificoService = new (require("./contifico.service").ContificoService)();
@@ -280,7 +288,8 @@ export class ProductionService {
           customerName: "$customerName",
           comments: "$comments",
           stage: "$productionStage",
-          orderId: "$_id"
+          orderId: "$_id",
+          contificoSource: "$contificoSource"
         }
       },
       { $sort: { deliveryDate: 1 } }
@@ -301,19 +310,12 @@ export class ProductionService {
         return null;
       }
 
-      if (c.includes('ENTEROS') || c.includes('TORTAS')) return 'cakes enteros';
-      if (c.includes('PANADERIA')) return 'panaderais';
-      if (c.includes('POSTRES') || c.includes('INDIVIDUAL')) return 'individual';
+      // Mismo filtro de siempre: los combos no se producen, salvo degustación y los que antes se reconocían por nombre.
+      if (c === 'COMBOS' && !/DEGUSTA|TURRON|PANETTON|SECOS|MARKET|PORCION/.test(p)) return null;
 
-      // Specific Product overrides
-      if (p.includes('TURRON')) return 'pack de turrones';
-      if (p.includes('PANETTON')) return 'panetton';
-      if (p.includes('SECOS') || p.includes('MARKET')) return 'secos market';
-      if (p.includes('PORCION')) return 'cakes porcion';
-
-      if (c === 'COMBOS' && !p.includes('DEGUSTA')) return null;
-
-      return 'Otros';
+      // P4n: sin categorías fijas en el código. Con `master` manda la lista de Ricardo (applyMasterList);
+      // sin ella, la categoría de Contífico tal cual.
+      return contificoName.replace(/\.+$/, '').trim() || 'Otros';
     };
 
     const processedItems: any[] = [];
@@ -335,22 +337,32 @@ export class ProductionService {
       }
     }
 
-    // 5. Helper to group by Product Name
+    // Lista maestra (P4a): código, nombre, categoría y orden de la lista de Ricardo de cada empresa.
+    if (master && processedItems.length) {
+      await this.applyMasterList(processedItems);
+    }
+
+    // 5. Helper to group by Product Name (con `master`, por código)
     const groupItems = (items: any[]) => {
       const groupedMap = new Map<string, any>();
 
       for (const item of items) {
-        if (!groupedMap.has(item.productName)) {
-          groupedMap.set(item.productName, {
-            _id: item.productName,
+        const key = master ? item.masterKey : item.productName;
+        if (!groupedMap.has(key)) {
+          groupedMap.set(key, {
+            _id: master ? item.masterName : item.productName,
             category: item.category, // Pass the category!
+            ...(master
+              ? { code: item.masterCode, categoryIndex: item.masterCategoryIndex, position: item.masterPosition, supply: item.masterSupply, names: [] as string[] }
+              : {}),
             totalQuantity: 0,
             urgency: item.deliveryDate,
             orders: []
           });
         }
 
-        const group = groupedMap.get(item.productName);
+        const group = groupedMap.get(key);
+        if (master && !group.names.includes(item.productName)) group.names.push(item.productName);
         group.totalQuantity += item.pendingInOrder;
         group.orders.push({
           id: item.orderId,
@@ -423,6 +435,47 @@ export class ProductionService {
       tomorrow: groupItems(buckets.tomorrowItems),
       future: groupItems(buckets.futureItems)
     };
+  }
+
+  /**
+   * Lista maestra (P4a): a cada ítem le pone `masterKey`, `masterName`, `masterCode`, `category` (de la lista),
+   * `masterCategoryIndex`, `masterPosition` y `masterSupply`. Suministros = nombres que alguna isla tiene como
+   * suministro (isGeneral) y que no tienen código de Contífico. Sucrée va después de Nicole. Si algo falla,
+   * los ítems quedan como estaban (categorías de siempre) y la cocina sigue funcionando.
+   */
+  private async applyMasterList(items: any[]) {
+    try {
+      const norm = (v: unknown) => String(v ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().replace(/\s+/g, " ");
+      const supplyDocs = (await models.posStockObjectives.find({ isGeneral: true }).select("productName").lean()) as any[];
+      const supplyNames = new Set(supplyDocs.map((o) => norm(o.productName)));
+      const indexes = new Map<string, MasterIndex>();
+      for (const item of items) {
+        const company = companyOfOrder({ contificoSource: item.contificoSource });
+        if (!indexes.has(company)) indexes.set(company, await masterListService.getIndex(company));
+        const r = indexes.get(company)!.resolve({ contificoId: item.contificoId || null, name: item.productName });
+        const offset = company === "sucree" ? 1000 : 0;
+        const suffix = company === "sucree" ? " · Sucrée" : "";
+        if (!r.code && supplyNames.has(norm(item.productName))) {
+          Object.assign(item, {
+            masterKey: `s|${norm(item.productName)}`, masterName: item.productName, masterCode: null,
+            category: "Suministros · informativo", masterCategoryIndex: 1e6, masterPosition: 0, masterSupply: true,
+          });
+          continue;
+        }
+        Object.assign(item, {
+          masterKey: r.code ? `${company}|${r.code.toLowerCase()}` : `n|${norm(item.productName)}`,
+          masterName: r.name,
+          masterCode: r.code,
+          category: (r.inList ? r.category : "Fuera de la lista") + suffix,
+          masterCategoryIndex: offset + r.categoryIndex,
+          masterPosition: r.inList ? r.position : Number.MAX_SAFE_INTEGER,
+          masterSupply: false,
+        });
+      }
+    } catch (err) {
+      console.warn("Cocina: no se pudo aplicar la lista maestra; se muestra como antes.", err);
+      for (const item of items) Object.assign(item, { masterKey: item.productName, masterName: item.productName });
+    }
   }
 
   async updateProductStatus(orderId: string, productName: string, status: "PENDING" | "IN_PROCESS" | "COMPLETED", notes?: string, user?: string) {
@@ -947,7 +1000,7 @@ export class ProductionService {
    */
   async registerDispatchProgress(
     destination: string,
-    items: { name: string; quantity: number }[],
+    items: { name: string; quantity: number; code?: string | null }[],
     date?: string,
     reportedBy = "Producción"
   ) {
@@ -998,6 +1051,29 @@ export class ProductionService {
       m.set(product, (m.get(product) || 0) + qty);
     };
 
+    // Lista maestra P3a–3b: el envío puede traer el código de Contífico del producto (`code`). Con código, se
+    // reparte entre todos los productos de los pedidos que tengan ese código (por su contifico_id o, si no,
+    // por su nombre); sin código, por nombre exacto, como siempre. El nombre guardado en el pedido no cambia.
+    const codeKeyOf = (c: unknown) => String(c ?? "").trim().toLowerCase();
+    const withCode = items.some((it) => codeKeyOf(it.code));
+    const productCode = new Map<any, string>();
+    if (withCode) {
+      const indexes = new Map<string, Promise<MasterIndex>>();
+      for (const order of orders) {
+        const company = companyOfOrder(order as any);
+        if (!indexes.has(company)) indexes.set(company, masterListService.getIndex(company));
+        const index = await indexes.get(company)!;
+        for (const p of order.products as any[]) {
+          const code = index.codeOf({ contificoId: p.contifico_id, name: p.name });
+          if (code) productCode.set(p, codeKeyOf(code));
+        }
+      }
+    }
+    const matches = (item: { name: string; code?: string | null }, p: any) => {
+      const code = codeKeyOf(item.code);
+      return code ? productCode.get(p) === code : p.name === item.name;
+    };
+
     const results: any[] = [];
     for (const item of items) {
       const quantity = Math.max(0, Math.round(Number(item.quantity) || 0));
@@ -1005,15 +1081,20 @@ export class ProductionService {
       let lastWithProduct: { order: any; product: any } | null = null;
 
       for (const order of orders) {
-        const product = order.products.find((p: any) => p.name === item.name);
-        if (!product) continue;
-        lastWithProduct = { order, product };
-        if (left <= 0) continue;
-        const already = sentOf(order, product) + (plan.get(order)?.get(product) || 0);
-        const take = Math.min(Math.max(0, product.quantity - already), left);
-        if (take > 0) {
-          add(order, product, take);
-          left -= take;
+        // Sin código: el primer producto del pedido con ese nombre (igual que antes). Con código: todos los
+        // productos del pedido con ese código (una isla puede tener dos nombres para el mismo código).
+        const products = codeKeyOf(item.code)
+          ? order.products.filter((p: any) => matches(item, p))
+          : order.products.filter((p: any) => p === order.products.find((q: any) => matches(item, q)));
+        for (const product of products) {
+          lastWithProduct = { order, product };
+          if (left <= 0) continue;
+          const already = sentOf(order, product) + (plan.get(order)?.get(product) || 0);
+          const take = Math.min(Math.max(0, product.quantity - already), left);
+          if (take > 0) {
+            add(order, product, take);
+            left -= take;
+          }
         }
       }
 
@@ -1025,7 +1106,7 @@ export class ProductionService {
         left = 0;
       }
 
-      results.push({ item: item.name, requested: quantity, distributed: quantity - left, excess, remaining: left });
+      results.push({ item: item.name || String(item.code || ""), requested: quantity, distributed: quantity - left, excess, remaining: left });
     }
 
     for (const [order, productQty] of plan) {

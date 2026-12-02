@@ -12,4 +12,7 @@ router.get("/categories", authMiddleware, ProductController.getCategories);
 // Mapa producto → categoría tal cual Contífico (para Excel y resumen de producción)
 router.get("/category-map", authMiddleware, ProductController.getContificoCategoryMap);
 
+// Lista maestra (P4): nombre, categoría y orden de la lista de Ricardo para varias filas a la vez
+router.post("/master-resolve", authMiddleware, ProductController.resolveMasterList);
+
 export default router;

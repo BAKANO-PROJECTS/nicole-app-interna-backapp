@@ -4,6 +4,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 /** Registro sin inferencia de tipos: con ~20 herramientas, tsc se quedaba sin memoria en Vercel. zod valida igual en ejecución. */
 const reg = (server: unknown) => (server as any).registerTool.bind(server) as (name: string, config: any, cb: (args: any) => Promise<any>) => void;
 import { ContificoService } from "../contifico.service";
+import { buildContificoCategoryMaps } from "../../utils/contifico-categorias.util";
+import { masterListService, OUTSIDE_MASTER_LIST } from "../master-list.service";
 
 /**
  * Contífico EN TIEMPO REAL (cada llamada consulta la API) de las dos empresas: Nicole y
@@ -66,6 +68,36 @@ function checkRange(desde: string, hasta: string) {
   if (days > 62) throw new Error("Máximo 62 días por consulta (Contífico responde lento con rangos grandes).");
 }
 
+/**
+ * Lista maestra (P4g/P4m, Operaciones 30/11/2026): ranking de lo FACTURADO en Contífico, agrupado por código,
+ * con el nombre y la categoría de la lista de Ricardo; lo que no está en la lista sale como "Fuera de la lista".
+ * Sin Delivery. Las reposiciones internas no se facturan, así que no cuentan como venta.
+ */
+export async function soldByCode(src: "nicole" | "sucree", desde: string, hasta: string) {
+  const [docs, maps] = await Promise.all([
+    documents(src, desde, hasta, "FAC"),
+    buildContificoCategoryMaps(services[src]),
+  ]);
+  const index = await masterListService.getIndex(src, maps);
+  const acc = new Map<string, { codigo: string | null; producto: string; lista: string; nombre_contifico: string; cantidad: number; venta_sin_iva: number; facturas: Set<string> }>();
+  for (const d of docs.filter((x: any) => !x.anulado)) {
+    for (const it of d.detalles || []) {
+      const nombre = String(it.producto_nombre || "").trim();
+      if (/^(delivery|env[ií]o)\b/i.test(nombre)) continue;
+      const r = index.resolve({ contificoId: it.producto_id || null, name: nombre });
+      const k = r.code ? `c:${r.code.toLowerCase()}` : `n:${nombre.toLowerCase()}`;
+      const row = acc.get(k) || { codigo: r.code, producto: r.name, lista: r.inList ? r.category : OUTSIDE_MASTER_LIST, nombre_contifico: r.code ? (maps.nameByCode.get(r.code) || nombre) : nombre, cantidad: 0, venta_sin_iva: 0, facturas: new Set<string>() };
+      row.cantidad = num(row.cantidad + Number(it.cantidad));
+      row.venta_sin_iva = num(row.venta_sin_iva + Number(it.base_gravable || 0) + Number(it.base_cero || 0));
+      row.facturas.add(String(d.id));
+      acc.set(k, row);
+    }
+  }
+  return [...acc.values()]
+    .map(({ facturas, ...r }) => ({ empresa: label[src], ...r, facturas: facturas.size }))
+    .sort((a, b) => b.cantidad - a.cantidad);
+}
+
 export function registerContificoTools(server: McpServer) {
   reg(server)(
     "contifico_ventas",
@@ -116,7 +148,7 @@ export function registerContificoTools(server: McpServer) {
     "contifico_productos_vendidos",
     {
       title: "Productos vendidos en Contífico",
-      description: "Ranking de productos facturados en Contífico (en vivo) entre dos fechas, por empresa: cantidad y venta sin IVA. Máx. 62 días.",
+      description: "Ranking de productos facturados en Contífico (en vivo) entre dos fechas, por empresa: cantidad y venta sin IVA, agrupado por código con el nombre de la lista de producto terminado de Ricardo (lo que no está: \"Fuera de la lista\"). Máx. 62 días.",
       inputSchema: { desde: YMD, hasta: YMD, empresa: Empresa, limite: z.number().int().min(1).max(100).default(20) },
       annotations: READ_ONLY,
     },
@@ -125,20 +157,7 @@ export function registerContificoTools(server: McpServer) {
         checkRange(desde, hasta);
         const out: Record<string, any> = {};
         for (const src of empresas(empresa)) {
-          const docs = (await documents(src, desde, hasta, "FAC")).filter((d) => !d.anulado);
-          const acc: Record<string, { cantidad: number; venta_sin_iva: number }> = {};
-          for (const d of docs) {
-            for (const it of d.detalles || []) {
-              const k = it.producto_nombre || it.producto_id;
-              acc[k] ||= { cantidad: 0, venta_sin_iva: 0 };
-              acc[k].cantidad = num(acc[k].cantidad + Number(it.cantidad));
-              acc[k].venta_sin_iva = num(acc[k].venta_sin_iva + Number(it.base_gravable || 0) + Number(it.base_cero || 0));
-            }
-          }
-          out[label[src]] = Object.entries(acc)
-            .map(([producto, v]) => ({ producto, ...v }))
-            .sort((a, b) => b.cantidad - a.cantidad)
-            .slice(0, limite);
+          out[label[src]] = (await soldByCode(src, desde, hasta)).slice(0, limite);
         }
         return json({ desde, hasta, fuente: "Contífico en tiempo real", productos: out });
       } catch (e) {

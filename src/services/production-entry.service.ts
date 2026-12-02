@@ -2,6 +2,7 @@ import { models } from "../models";
 import { ContificoService } from "./contifico.service";
 import { getEcuadorNow } from "../utils/date.utils";
 import { inventoryService } from "./inventory.service";
+import { masterListService } from "./master-list.service";
 import {
   PRODUCTION_AREAS,
   DEFAULT_PRODUCTION_OPERATORS,
@@ -314,6 +315,16 @@ export class ProductionEntryService {
       this.priceIndex(),
     ]);
 
+    // Lista maestra (P4k): el nombre y la categoría que se muestran son los ACTUALES de la lista de Ricardo, por
+    // código (la ficha guardada no cambia). Si un código ya no está en la lista, se ve como se guardó.
+    const listNow = new Map<string, any>();
+    for (const company of ["nicole", "sucree"] as const) {
+      try {
+        const idx = await masterListService.getIndex(company);
+        for (const [k, p] of idx.byCode) listNow.set(`${company}|${k}`, p);
+      } catch { /* sin lista: nombres guardados */ }
+    }
+
     const valueOf = (e: any) =>
       (e.items || []).reduce(
         (s: number, i: any) => s + i.quantity * (priceData.prices[e.company as ProductionCompany].get(String(i.code).toLowerCase()) || 0),
@@ -336,8 +347,8 @@ export class ProductionEntryService {
         value: round2(valueOf(e)),
         items: (e.items || []).map((i: any) => ({
           code: i.code,
-          name: i.name,
-          category: i.category,
+          name: listNow.get(`${e.company}|${String(i.code || "").trim().toLowerCase()}`)?.name || i.name,
+          category: listNow.get(`${e.company}|${String(i.code || "").trim().toLowerCase()}`)?.category || i.category,
           quantity: i.quantity,
           unitPrice: priceData.prices[e.company as ProductionCompany].get(String(i.code).toLowerCase()) || 0,
         })),

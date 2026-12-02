@@ -2,6 +2,8 @@ import { Schema, model, Document } from "mongoose";
 
 export interface IPOSDailyEntryItem {
   productName: string;
+  /** Código de Contífico del producto al guardar (lista maestra P3d). Solo informa; la llave sigue siendo productName. */
+  code?: string | null;
   unit: string;
   bajas: number;
   bajasNote?: string;
@@ -33,6 +35,7 @@ export interface IPOSDailyEntry extends Document {
 const POSDailyEntryItemSchema = new Schema<IPOSDailyEntryItem>(
   {
     productName: { type: String, required: true },
+    code: { type: String },
     unit: { type: String, required: true },
     bajas: { type: Number, default: 0 },
     bajasNote: { type: String },

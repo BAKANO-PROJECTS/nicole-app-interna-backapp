@@ -5,6 +5,7 @@ import MetaAdsService from "../services/meta-ads.service";
 import { ContificoService } from "../services/contifico.service";
 import { getECDateRange } from "../utils/date.utils";
 import { COUNTS_AS_SALE, NOT_UNCONFIRMED_RESERVA } from "../utils/reserva";
+import { resolveMasterRows } from "../services/master-list.service";
 
 const contificoService = new ContificoService();
 
@@ -512,15 +513,41 @@ export async function getSuperAdminAnalytics(req: Request, res: Response, next: 
       },
       { $unwind: "$products" },
       {
+        // Lista maestra (P4j): se agrupa por producto de Contífico (id + nombre + empresa) y luego por código.
         $group: {
-          _id: "$products.name",
+          _id: { name: "$products.name", cid: "$products.contifico_id", source: "$contificoSource" },
           totalQuantity: { $sum: "$products.quantity" },
           totalRevenue: { $sum: { $multiply: ["$products.price", "$products.quantity"] } }
         }
       },
       { $sort: { totalQuantity: -1 } },
-      { $limit: 10 }
+      { $limit: 500 }
     ]);
+    // Mismo producto con nombres distintos = una sola fila, con el nombre de la lista de Ricardo
+    // (lo que no está en la lista, con su nombre). Si la lista falla, como antes (por nombre).
+    let topRows: Array<{ name: string; code: string | null; category: string | null; quantity: number; revenue: number }>;
+    try {
+      const resolved = await resolveMasterRows(topProducts.map((p: any) => ({ name: p._id?.name, contificoId: p._id?.cid, company: p._id?.source })));
+      const merged = new Map<string, { name: string; code: string | null; category: string | null; quantity: number; revenue: number }>();
+      topProducts.forEach((p: any, i: number) => {
+        const r = resolved[i]!;
+        const row = merged.get(r.key) || { name: r.name, code: r.code, category: r.group, quantity: 0, revenue: 0 };
+        row.quantity += p.totalQuantity || 0;
+        row.revenue += p.totalRevenue || 0;
+        merged.set(r.key, row);
+      });
+      topRows = [...merged.values()];
+    } catch {
+      const byName = new Map<string, { name: string; code: string | null; category: string | null; quantity: number; revenue: number }>();
+      for (const p of topProducts as any[]) {
+        const row = byName.get(p._id?.name) || { name: p._id?.name, code: null, category: null, quantity: 0, revenue: 0 };
+        row.quantity += p.totalQuantity || 0;
+        row.revenue += p.totalRevenue || 0;
+        byName.set(p._id?.name, row);
+      }
+      topRows = [...byName.values()];
+    }
+    topRows = topRows.sort((a, b) => b.quantity - a.quantity).slice(0, 10);
 
     const current = currentStats[0] || { totalSales: 0, count: 0, avgTicket: 0 };
     const previous = prevStats[0] || { totalSales: 0, count: 0 };
@@ -555,10 +582,12 @@ export async function getSuperAdminAnalytics(req: Request, res: Response, next: 
         totalSales: Math.round(s.totalSales * 100) / 100,
         count: s.count
       })),
-      topProducts: topProducts.map(p => ({
-        name: p._id,
-        quantity: p.totalQuantity,
-        revenue: Math.round(p.totalRevenue * 100) / 100
+      topProducts: topRows.map(p => ({
+        name: p.name,
+        code: p.code,
+        category: p.category,
+        quantity: p.quantity,
+        revenue: Math.round(p.revenue * 100) / 100
       }))
     });
     return;
