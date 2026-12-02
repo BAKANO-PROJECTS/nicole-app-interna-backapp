@@ -148,6 +148,51 @@ export class MasterListService {
 
 export const masterListService = new MasterListService();
 
+/** Resultado del traductor para las pantallas (P4): incluye el grupo ya armado para mostrar y ordenar. */
+export interface MasterRow extends MasterResolved {
+  company: InventoryCompany;
+  supply: boolean; // suministro de las islas (sin código de Contífico): "Suministros · informativo"
+  key: string; // llave de la fila: empresa + código (o el nombre si no tiene código)
+  group: string; // categoría de la lista, "Fuera de la lista" o "Suministros · informativo" (Sucrée con " · Sucrée")
+  groupIndex: number; // orden del grupo (Nicole, luego Sucrée, al final suministros)
+}
+
+const SUPPLY_GROUP = "Suministros · informativo";
+const normName = (v: unknown) => String(v ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().replace(/\s+/g, " ");
+
+/**
+ * Traductor para varias filas a la vez (P4: Resumen, Excel, Órdenes, Recepción, Inventario inicial, Histórico).
+ * Cada fila: nombre + contificoId (o código) + empresa. Suministro = nombre que alguna isla tiene como
+ * suministro (isGeneral) y que no tiene código. Solo lee.
+ */
+export async function resolveMasterRows(
+  items: Array<{ name?: string | null; contificoId?: string | null; code?: string | null; company?: string | null }>
+): Promise<MasterRow[]> {
+  const supplyDocs = (await models.posStockObjectives.find({ isGeneral: true }).select("productName").lean()) as any[];
+  const supplyNames = new Set(supplyDocs.map((o) => normName(o.productName)));
+  const indexes = new Map<InventoryCompany, MasterIndex>();
+  const out: MasterRow[] = [];
+  for (const it of items) {
+    const company: InventoryCompany = normalizeString(String(it.company || "")) === "sucree" ? "sucree" : "nicole";
+    if (!indexes.has(company)) indexes.set(company, await masterListService.getIndex(company));
+    const index = indexes.get(company)!;
+    const r = index.resolve({ code: it.code || null, contificoId: it.contificoId || null, name: it.name || "" });
+    const offset = company === "sucree" ? 1000 : 0;
+    const suffix = company === "sucree" ? " · Sucrée" : "";
+    const supply = !r.code && supplyNames.has(normName(it.name));
+    out.push({
+      ...r,
+      company,
+      supply,
+      key: supply ? `s|${normName(it.name)}` : r.code ? `${company}|${r.code.toLowerCase()}` : `n|${normName(it.name)}`,
+      group: supply ? SUPPLY_GROUP : (r.inList ? r.category : OUTSIDE_MASTER_LIST) + suffix,
+      groupIndex: supply ? 1e6 : offset + r.categoryIndex,
+      name: supply ? String(it.name || "").trim() : r.name,
+    });
+  }
+  return out;
+}
+
 /**
  * ¿La isla usa la lista maestra? Sin interruptor (decisión de Operaciones, 02/12/2026): todas las islas de
  * una empresa la usan en cuanto la lista de esa empresa tiene productos en Producto terminado. El CDP no.
