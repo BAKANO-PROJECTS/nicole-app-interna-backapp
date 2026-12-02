@@ -310,19 +310,12 @@ export class ProductionService {
         return null;
       }
 
-      if (c.includes('ENTEROS') || c.includes('TORTAS')) return 'cakes enteros';
-      if (c.includes('PANADERIA')) return 'panaderais';
-      if (c.includes('POSTRES') || c.includes('INDIVIDUAL')) return 'individual';
+      // Mismo filtro de siempre: los combos no se producen, salvo degustación y los que antes se reconocían por nombre.
+      if (c === 'COMBOS' && !/DEGUSTA|TURRON|PANETTON|SECOS|MARKET|PORCION/.test(p)) return null;
 
-      // Specific Product overrides
-      if (p.includes('TURRON')) return 'pack de turrones';
-      if (p.includes('PANETTON')) return 'panetton';
-      if (p.includes('SECOS') || p.includes('MARKET')) return 'secos market';
-      if (p.includes('PORCION')) return 'cakes porcion';
-
-      if (c === 'COMBOS' && !p.includes('DEGUSTA')) return null;
-
-      return 'Otros';
+      // P4n: sin categorías fijas en el código. Con `master` manda la lista de Ricardo (applyMasterList);
+      // sin ella, la categoría de Contífico tal cual.
+      return contificoName.replace(/\.+$/, '').trim() || 'Otros';
     };
 
     const processedItems: any[] = [];
