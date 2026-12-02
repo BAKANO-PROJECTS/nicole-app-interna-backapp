@@ -1,7 +1,6 @@
 import { Request, Response } from "express";
 import { HttpStatusCode } from "axios";
 import { inventoryService } from "../services/inventory.service";
-import { masterSwitchService } from "../services/master-list.service";
 import { INVENTORY_COUNT_ROLES, INVENTORY_SETTINGS_ROLES } from "../config/inventory.config";
 
 const roleOf = (req: Request) => String((req as any).user?.role || "").toUpperCase();
@@ -147,24 +146,3 @@ export async function createInventoryUtensil(req: Request, res: Response): Promi
   }
 }
 
-/** GET /api/inventory/master-switch?company=nicole — islas con la lista maestra encendida (P3c) */
-export async function getMasterSwitch(req: Request, res: Response): Promise<void> {
-  if (!guard(req, res, INVENTORY_SETTINGS_ROLES, SETTINGS_DENIED)) return;
-  try {
-    const data = await masterSwitchService.get(req.query.company);
-    res.status(HttpStatusCode.Ok).send({ data });
-  } catch (error) {
-    fail(res, error, "No se pudo leer el interruptor de la lista maestra.");
-  }
-}
-
-/** PUT /api/inventory/master-switch { company, branch, on } — enciende o apaga la lista maestra en una isla (P3c) */
-export async function setMasterSwitch(req: Request, res: Response): Promise<void> {
-  if (!guard(req, res, INVENTORY_SETTINGS_ROLES, SETTINGS_DENIED)) return;
-  try {
-    const data = await masterSwitchService.set(req.body, userOf(req));
-    res.status(HttpStatusCode.Ok).send({ data });
-  } catch (error) {
-    fail(res, error, "No se pudo cambiar el interruptor de la lista maestra.");
-  }
-}

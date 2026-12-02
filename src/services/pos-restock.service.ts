@@ -10,7 +10,7 @@ import { buildContificoCategoryMaps, resolveProduct } from "../utils/contifico-c
 import { receptionDayOf, receptionCandidatesQuery } from "../utils/reception-day.util";
 import { NOT_DISCARDED } from "../utils/reserva";
 import { BranchCompany, normalizeCompany, REQUISITION_BRAND, companyOfBranch } from "../utils/branch-company";
-import { masterListService, masterSwitchService, compareMaster, OUTSIDE_MASTER_LIST } from "./master-list.service";
+import { masterListService, usesMasterList, compareMaster, OUTSIDE_MASTER_LIST } from "./master-list.service";
 
 // Day-of-week index (getUTCDay) → objectives key
 const DOW_KEYS: (keyof WeeklyObjectives)[] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -466,12 +466,12 @@ export class POSRestockService {
       ordersCount: data.ordersCount,
     }));
 
-    // Lista maestra P3h: con el interruptor de la isla encendido, cada producto lleva su nombre, categoría y
+    // Lista maestra P3h: en las islas de una empresa con lista, cada producto lleva su nombre, categoría y
     // orden de la lista de Ricardo (para mostrar y agrupar). productName sigue siendo la llave del cierre y de
     // la venta; nada de lo que se guarda cambia. Ante cualquier error, el cierre sale como hoy.
     let master = false;
     try {
-      if (await masterSwitchService.isOnForBranch(branch)) {
+      if (await usesMasterList(branch)) {
         const company = await companyOfBranch(branch);
         const index = await masterListService.getIndex(company);
         const byName = new Map<string, any>((filteredObjectives as any[]).map((o) => [o.productName, o]));
@@ -1166,8 +1166,8 @@ export class POSRestockService {
   }
 
   /**
-   * Configuración Stock con la lista maestra (P3g). Solo si la isla tiene encendido el interruptor
-   * (`masterSwitch`); si no, `on: false` y la pantalla sigue como hoy.
+   * Configuración Stock con la lista maestra (P3g). Si la empresa de la isla todavía no tiene lista
+   * (o algo falla), `on: false` y la pantalla sigue como antes.
    * - Cada producto configurado se une a su código (contificoId de Configuración Stock o nombre) y se
    *   muestra con el nombre, la categoría y el orden de la lista de Ricardo. El nombre guardado
    *   (`productName`, llave del cierre y de la reposición) no cambia.
@@ -1177,7 +1177,7 @@ export class POSRestockService {
    *   sigan cruzando igual.
    */
   async getMasterConfig(branch: string) {
-    const on = await masterSwitchService.isOnForBranch(branch);
+    const on = await usesMasterList(branch);
     if (!on) return { on: false as const };
     const company = await companyOfBranch(branch);
     const maps = await masterListService.contificoMaps(company);

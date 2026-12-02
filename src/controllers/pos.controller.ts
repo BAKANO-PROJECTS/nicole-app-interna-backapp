@@ -189,7 +189,7 @@ export async function getRestockObjectives(req: Request, res: Response): Promise
 
 /**
  * GET /api/pos/restock/master-config?branch=X — Configuración Stock con la lista maestra (P3g).
- * Con el interruptor de la isla apagado responde { on: false } y la pantalla sigue como hoy.
+ * Si la empresa de la isla no tiene lista (o algo falla) responde { on: false } y la pantalla sigue como antes.
  */
 export async function getRestockMasterConfig(req: Request, res: Response): Promise<void> {
   try {
