@@ -1,6 +1,7 @@
 import type { Response, NextFunction } from "express";
 import { ContificoService } from "../services/contifico.service";
 import { buildContificoCategoryMaps } from "../utils/contifico-categorias.util";
+import { resolveMasterRows } from "../services/master-list.service";
 import { HttpStatusCode } from "axios";
 import { AuthRequest } from "../types/AuthRequest";
 import { UserService } from "../services/user.service";
@@ -122,5 +123,21 @@ export async function getCategories(req: AuthRequest, res: Response, next: NextF
       error: error instanceof Error ? error.message : String(error)
     });
     return;
+  }
+}
+
+/**
+ * POST /api/products/master-resolve { items: [{ name, contificoId?, code?, company? }] } — lista maestra (P4).
+ * Devuelve, en el mismo orden, el nombre, la categoría y el orden de la lista de Ricardo de cada producto, y el
+ * grupo para mostrar ("Fuera de la lista", "Suministros · informativo"). Solo lee; máximo 3000 filas.
+ */
+export async function resolveMasterList(req: AuthRequest, res: Response) {
+  try {
+    const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 3000) : [];
+    const data = await resolveMasterRows(items);
+    res.status(HttpStatusCode.Ok).send({ data });
+  } catch (error: any) {
+    console.error("❌ Error in resolveMasterList:", error);
+    res.status(HttpStatusCode.InternalServerError).send({ message: "No se pudo leer la lista maestra." });
   }
 }
