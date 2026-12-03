@@ -10,7 +10,7 @@ import { buildContificoCategoryMaps, resolveProduct } from "../utils/contifico-c
 import { receptionDayOf, receptionCandidatesQuery } from "../utils/reception-day.util";
 import { NOT_DISCARDED } from "../utils/reserva";
 import { BranchCompany, normalizeCompany, REQUISITION_BRAND, companyOfBranch } from "../utils/branch-company";
-import { masterListService, usesMasterList, compareMaster, OUTSIDE_MASTER_LIST } from "./master-list.service";
+import { masterListService, usesMasterList, compareMaster, OUTSIDE_MASTER_LIST, clearMasterListCache } from "./master-list.service";
 
 // Day-of-week index (getUTCDay) → objectives key
 const DOW_KEYS: (keyof WeeklyObjectives)[] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -327,6 +327,7 @@ export class POSRestockService {
       { $set: data },
       { upsert: true, new: true }
     );
+    clearMasterListCache(); // un suministro nuevo o cambiado se ve enseguida en la cocina y el Resumen
     return result as any;
   }
 

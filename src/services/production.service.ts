@@ -5,7 +5,9 @@ import { getECDateRange, getEcuadorNow } from "../utils/date.utils";
 import { NOT_DISCARDED } from "../utils/reserva";
 import { Branch } from "../models/branch.model";
 import { exactNameRegex, isCdpBranch } from "../utils/branch-company";
-import { companyOfOrder, masterListService, MasterIndex } from "./master-list.service";
+import { companyOfOrder, masterListService, MasterIndex, resolveMasterRows } from "./master-list.service";
+import { allocateDispatch, DispatchRequestItem } from "../utils/dispatch-allocation";
+import { codeKey } from "../utils/code-key";
 import { models } from "../models";
 
 /**
@@ -445,33 +447,20 @@ export class ProductionService {
    */
   private async applyMasterList(items: any[]) {
     try {
-      const norm = (v: unknown) => String(v ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().replace(/\s+/g, " ");
-      const supplyDocs = (await models.posStockObjectives.find({ isGeneral: true }).select("productName").lean()) as any[];
-      const supplyNames = new Set(supplyDocs.map((o) => norm(o.productName)));
-      const indexes = new Map<string, MasterIndex>();
-      for (const item of items) {
-        const company = companyOfOrder({ contificoSource: item.contificoSource });
-        if (!indexes.has(company)) indexes.set(company, await masterListService.getIndex(company));
-        const r = indexes.get(company)!.resolve({ contificoId: item.contificoId || null, name: item.productName });
-        const offset = company === "sucree" ? 1000 : 0;
-        const suffix = company === "sucree" ? " · Sucrée" : "";
-        if (!r.code && supplyNames.has(norm(item.productName))) {
-          Object.assign(item, {
-            masterKey: `s|${norm(item.productName)}`, masterName: item.productName, masterCode: null,
-            category: "Suministros · informativo", masterCategoryIndex: 1e6, masterPosition: 0, masterSupply: true,
-          });
-          continue;
-        }
+      // Misma regla que el resto de pantallas (resolveMasterRows): suministros, "Fuera de la lista" y orden.
+      const rows = await resolveMasterRows(items.map((i) => ({ name: i.productName, contificoId: i.contificoId, company: i.contificoSource })));
+      items.forEach((item, n) => {
+        const r = rows[n]!;
         Object.assign(item, {
-          masterKey: r.code ? `${company}|${r.code.toLowerCase()}` : `n|${norm(item.productName)}`,
+          masterKey: r.key,
           masterName: r.name,
           masterCode: r.code,
-          category: (r.inList ? r.category : "Fuera de la lista") + suffix,
-          masterCategoryIndex: offset + r.categoryIndex,
+          category: r.group,
+          masterCategoryIndex: r.groupIndex,
           masterPosition: r.inList ? r.position : Number.MAX_SAFE_INTEGER,
-          masterSupply: false,
+          masterSupply: r.supply,
         });
-      }
+      });
     } catch (err) {
       console.warn("Cocina: no se pudo aplicar la lista maestra; se muestra como antes.", err);
       for (const item of items) Object.assign(item, { masterKey: item.productName, masterName: item.productName });
@@ -1000,7 +989,7 @@ export class ProductionService {
    */
   async registerDispatchProgress(
     destination: string,
-    items: { name: string; quantity: number; code?: string | null }[],
+    items: DispatchRequestItem[],
     date?: string,
     reportedBy = "Producción"
   ) {
@@ -1043,21 +1032,10 @@ export class ProductionService {
       return sent;
     };
 
-    // pedido → (producto → cantidad de este envío)
-    const plan = new Map<any, Map<any, number>>();
-    const add = (order: any, product: any, qty: number) => {
-      if (!plan.has(order)) plan.set(order, new Map());
-      const m = plan.get(order)!;
-      m.set(product, (m.get(product) || 0) + qty);
-    };
-
-    // Lista maestra P3a–3b: el envío puede traer el código de Contífico del producto (`code`). Con código, se
-    // reparte entre todos los productos de los pedidos que tengan ese código (por su contifico_id o, si no,
-    // por su nombre); sin código, por nombre exacto, como siempre. El nombre guardado en el pedido no cambia.
-    const codeKeyOf = (c: unknown) => String(c ?? "").trim().toLowerCase();
-    const withCode = items.some((it) => codeKeyOf(it.code));
+    // Lista maestra: el envío puede traer el código de Contífico (`code`) y su empresa (`company`). El código de
+    // cada producto sale de su contifico_id o, si no, de su nombre. El nombre guardado en el pedido no cambia.
     const productCode = new Map<any, string>();
-    if (withCode) {
+    if (items.some((it) => codeKey(it.code))) {
       const indexes = new Map<string, Promise<MasterIndex>>();
       for (const order of orders) {
         const company = companyOfOrder(order as any);
@@ -1065,49 +1043,20 @@ export class ProductionService {
         const index = await indexes.get(company)!;
         for (const p of order.products as any[]) {
           const code = index.codeOf({ contificoId: p.contifico_id, name: p.name });
-          if (code) productCode.set(p, codeKeyOf(code));
+          if (code) productCode.set(p, codeKey(code));
         }
       }
     }
-    const matches = (item: { name: string; code?: string | null }, p: any) => {
-      const code = codeKeyOf(item.code);
-      return code ? productCode.get(p) === code : p.name === item.name;
-    };
 
-    const results: any[] = [];
-    for (const item of items) {
-      const quantity = Math.max(0, Math.round(Number(item.quantity) || 0));
-      let left = quantity;
-      let lastWithProduct: { order: any; product: any } | null = null;
-
-      for (const order of orders) {
-        // Sin código: el primer producto del pedido con ese nombre (igual que antes). Con código: todos los
-        // productos del pedido con ese código (una isla puede tener dos nombres para el mismo código).
-        const products = codeKeyOf(item.code)
-          ? order.products.filter((p: any) => matches(item, p))
-          : order.products.filter((p: any) => p === order.products.find((q: any) => matches(item, q)));
-        for (const product of products) {
-          lastWithProduct = { order, product };
-          if (left <= 0) continue;
-          const already = sentOf(order, product) + (plan.get(order)?.get(product) || 0);
-          const take = Math.min(Math.max(0, product.quantity - already), left);
-          if (take > 0) {
-            add(order, product, take);
-            left -= take;
-          }
-        }
-      }
-
-      // Excedente: al último pedido de reposición del día que tiene el producto
-      let excess = 0;
-      if (left > 0 && lastWithProduct) {
-        add(lastWithProduct.order, lastWithProduct.product, left);
-        excess = left;
-        left = 0;
-      }
-
-      results.push({ item: item.name || String(item.code || ""), requested: quantity, distributed: quantity - left, excess, remaining: left });
-    }
+    // El reparto vive en una función pura con tests (utils/dispatch-allocation.ts).
+    const { plan, results } = allocateDispatch<any, any>(orders, items, {
+      productsOf: (o) => o.products,
+      nameOf: (p) => p.name,
+      orderedOf: (p) => Number(p.quantity) || 0,
+      sentOf,
+      codeOf: (_o, p) => productCode.get(p) ?? null,
+      companyOf: (o) => companyOfOrder(o),
+    });
 
     for (const [order, productQty] of plan) {
       const dispatchItems = Array.from(productQty.entries())

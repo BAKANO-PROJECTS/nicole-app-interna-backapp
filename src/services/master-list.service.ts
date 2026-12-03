@@ -25,6 +25,11 @@ import { companyOfBranch, isCdpBranch } from "../utils/branch-company";
 
 export const OUTSIDE_MASTER_LIST = "Fuera de la lista";
 
+/** Cuánto se guarda en memoria el índice de la lista y los suministros (por instancia del servidor). */
+export const MASTER_CACHE_MS = 3 * 60 * 1000;
+const indexCache = new Map<InventoryCompany, { at: number; index: Promise<MasterIndex> }>();
+let supplyCache: { at: number; names: Set<string> } | null = null;
+
 export interface MasterProduct {
   code: string;
   name: string;
@@ -47,6 +52,8 @@ export interface MasterResolved {
 
 export interface MasterIndex {
   company: InventoryCompany;
+  /** ¿La lista de la empresa tiene al menos un producto en Producto terminado? */
+  hasProducts: boolean;
   /** Categorías de la lista en su orden; "Fuera de la lista" no está incluida (va siempre al final). */
   categories: string[];
   byCode: Map<string, MasterProduct>;
@@ -80,7 +87,20 @@ export class MasterListService {
    * Índice de la lista maestra de una empresa. Lee el catálogo guardado tal cual: si todavía no existe,
    * el índice queda vacío y todo sale como "Fuera de la lista" (no crea nada).
    */
+  /**
+   * Índice de la lista guardado unos minutos en memoria (revisión de Diego, #100): la cocina, el cierre y el
+   * Resumen lo piden en cada carga. Se borra al guardar la lista en Ajustes (`clearMasterListCache`).
+   */
   async getIndex(company: InventoryCompany, maps?: CategoryMaps): Promise<MasterIndex> {
+    const hit = indexCache.get(company);
+    if (hit && Date.now() - hit.at < MASTER_CACHE_MS) return hit.index;
+    const index = this.buildIndex(company, maps);
+    indexCache.set(company, { at: Date.now(), index });
+    index.catch(() => indexCache.delete(company)); // si falla, no se guarda el error
+    return index;
+  }
+
+  private async buildIndex(company: InventoryCompany, maps?: CategoryMaps): Promise<MasterIndex> {
     const [catalog, contificoMaps] = await Promise.all([
       models.inventoryCatalogs.findOne({ company }).select("blocks productMeta").lean() as Promise<any>,
       maps ? Promise.resolve(maps) : this.contificoMaps(company),
@@ -142,11 +162,30 @@ export class MasterListService {
       };
     };
 
-    return { company, categories, byCode, codeOf, resolve };
+    return { company, hasProducts: byCode.size > 0, categories, byCode, codeOf, resolve };
   }
 }
 
 export const masterListService = new MasterListService();
+
+/**
+ * Borra lo guardado en memoria (al guardar la lista en Ajustes, o los suministros de una isla).
+ * Ojo: en Vercel cada instancia tiene su propia memoria. Esto borra solo la instancia que atendió el guardado;
+ * las demás siguen con la lista anterior hasta MASTER_CACHE_MS (3 min). El cambio NO sale al instante en todas.
+ */
+export function clearMasterListCache(company?: InventoryCompany) {
+  if (company) indexCache.delete(company);
+  else indexCache.clear();
+  supplyCache = null;
+}
+
+/** Nombres que alguna isla tiene como suministro (isGeneral), guardados unos minutos en memoria. */
+async function supplyNames(): Promise<Set<string>> {
+  if (supplyCache && Date.now() - supplyCache.at < MASTER_CACHE_MS) return supplyCache.names;
+  const docs = (await models.posStockObjectives.find({ isGeneral: true }).select("productName").lean()) as any[];
+  supplyCache = { at: Date.now(), names: new Set(docs.map((o) => normName(o.productName))) };
+  return supplyCache.names;
+}
 
 /** Resultado del traductor para las pantallas (P4): incluye el grupo ya armado para mostrar y ordenar. */
 export interface MasterRow extends MasterResolved {
@@ -168,8 +207,7 @@ const normName = (v: unknown) => String(v ?? "").toLowerCase().normalize("NFD").
 export async function resolveMasterRows(
   items: Array<{ name?: string | null; contificoId?: string | null; code?: string | null; company?: string | null }>
 ): Promise<MasterRow[]> {
-  const supplyDocs = (await models.posStockObjectives.find({ isGeneral: true }).select("productName").lean()) as any[];
-  const supplyNames = new Set(supplyDocs.map((o) => normName(o.productName)));
+  const supplies = await supplyNames();
   const indexes = new Map<InventoryCompany, MasterIndex>();
   const out: MasterRow[] = [];
   for (const it of items) {
@@ -179,7 +217,7 @@ export async function resolveMasterRows(
     const r = index.resolve({ code: it.code || null, contificoId: it.contificoId || null, name: it.name || "" });
     const offset = company === "sucree" ? 1000 : 0;
     const suffix = company === "sucree" ? " · Sucrée" : "";
-    const supply = !r.code && supplyNames.has(normName(it.name));
+    const supply = !r.code && supplies.has(normName(it.name));
     out.push({
       ...r,
       company,
@@ -202,9 +240,7 @@ export async function usesMasterList(branchName: string): Promise<boolean> {
   try {
     if (!branchName || isCdpBranch(branchName)) return false;
     const company = await companyOfBranch(branchName);
-    const catalog: any = await models.inventoryCatalogs.findOne({ company }).select("blocks").lean();
-    const pt = (catalog?.blocks || []).find((b: any) => b.key === "pt");
-    return (pt?.categories || []).some((c: any) => (c.products || []).length > 0);
+    return (await masterListService.getIndex(company)).hasProducts;
   } catch {
     return false;
   }

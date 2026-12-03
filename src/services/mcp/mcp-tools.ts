@@ -211,8 +211,8 @@ export function buildMcpServer(userEmail: string) {
       description:
         "Ranking de lo FACTURADO en Contífico (venta real: islas, online y CDP; sin reposiciones internas ni Delivery) entre dos fechas, " +
         "agrupado por código con el nombre y la categoría de la lista de producto terminado de Ricardo (lo que no está: \"Fuera de la lista\"). " +
-        "Máx. 31 días. Montos sin IVA. La fecha es la de emisión de la factura (fecha_por se ignora). Para solo venta online, filtra por la caja con contifico_ventas.",
-      inputSchema: { desde: YMD, hasta: YMD, marca: Marca, fecha_por: FechaPor, limite: z.number().int().min(1).max(100).default(20) },
+        "Máx. 31 días. Montos sin IVA. La fecha es la de emisión de la factura. Lo de días cerrados queda guardado (no se vuelve a pedir a Contífico). Para solo venta online, filtra por la caja con contifico_ventas.",
+      inputSchema: { desde: YMD, hasta: YMD, marca: Marca, limite: z.number().int().min(1).max(100).default(20) },
       annotations: READ_ONLY,
     },
     async ({ desde, hasta, marca, limite }: any) => {
