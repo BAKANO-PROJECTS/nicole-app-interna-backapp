@@ -7,6 +7,7 @@ import { CONTIFICO_CUENTA_BANCARIA_TRA } from "../config/contifico-cobro.config"
 import { normalizeString } from "../utils/string.utils";
 import { deliverySlotsFor } from "../services/delivery-capacity.service";
 import { isDiscarded, restoreFromDiscard } from "../utils/reserva";
+import { stockFor } from "../services/collaboration.service";
 
 /**
  * Pedidos que llegan de la tienda online (nicole-tienda-backapp).
@@ -913,6 +914,28 @@ export async function getNotifyRecipients(req: Request, res: Response, next: Nex
 export async function getDeliverySlots(req: Request, res: Response, next: NextFunction) {
   try {
     res.status(HttpStatusCode.Ok).send(await deliverySlotsFor(String(req.query.date || "")));
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/web-orders/stock?contificoId= — unidades que quedan del lote vigente de la colaboración
+ * (Panettone de Autor), contando todos los canales. 404 si ese producto no tiene lote.
+ */
+export async function getLimitedStock(req: Request, res: Response, next: NextFunction) {
+  try {
+    const contificoId = String(req.query.contificoId || "").trim();
+    if (!/^[A-Za-z0-9]{6,40}$/.test(contificoId)) {
+      res.status(HttpStatusCode.BadRequest).send({ message: "contificoId inválido" });
+      return;
+    }
+    const stock = await stockFor(contificoId);
+    if (!stock) {
+      res.status(HttpStatusCode.NotFound).send({ message: "Ese producto no es de edición limitada" });
+      return;
+    }
+    res.status(HttpStatusCode.Ok).send(stock);
   } catch (error) {
     next(error);
   }
