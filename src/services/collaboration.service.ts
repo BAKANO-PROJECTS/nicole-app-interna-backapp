@@ -215,7 +215,8 @@ export async function linkProduct(rawCode: unknown) {
   if (!product) throw new HttpError(404, `No hay un producto con el código ${code} en Contífico`);
   await CollaborationModel.updateOne(
     { key: COLLABORATION_KEY },
-    { $set: { contificoId: product.id, contificoCode: product.codigo } },
+    // Si nadie abrió el panel antes, el registro se crea aquí: sin DEFAULTS quedaría sin startDate.
+    { $set: { contificoId: product.id, contificoCode: product.codigo }, $setOnInsert: DEFAULTS },
     { upsert: true },
   );
   const linkedOrders = await linkPendingWebOrders(product.id);
