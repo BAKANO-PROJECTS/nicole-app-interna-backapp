@@ -218,7 +218,31 @@ export async function linkProduct(rawCode: unknown) {
     { $set: { contificoId: product.id, contificoCode: product.codigo } },
     { upsert: true },
   );
-  return { contificoId: product.id, code: product.codigo, name: product.nombre, pvp1: Number(product.pvp1) };
+  const linkedOrders = await linkPendingWebOrders(product.id);
+  return { contificoId: product.id, code: product.codigo, name: product.nombre, pvp1: Number(product.pvp1), linkedOrders };
+}
+
+/**
+ * La tienda vende el panettone desde antes de que exista en Contífico: esos pedidos web llegan
+ * sin `contifico_id` y no se pueden facturar. Al enlazar el código se les pone el id; el cron
+ * reintenta los PENDING/ERROR y desde ahí cuentan para el panel y los lotes.
+ */
+const WEB_PRODUCT_NAME = /^panettone de autor/i;
+
+async function linkPendingWebOrders(contificoId: string) {
+  const c: any = await getCollaboration();
+  // `$in: [null, ""]` cubre el campo vacío, null y ausente.
+  const unlinked = { name: WEB_PRODUCT_NAME, contifico_id: { $in: [null, ""] } };
+  const res = await models.orders.updateMany(
+    {
+      "webOrder.externalId": { $exists: true, $ne: null },
+      orderDate: { $gte: new Date(`${c.startDate}T05:00:00Z`) },
+      products: { $elemMatch: unlinked },
+    },
+    { $set: { "products.$[p].contifico_id": contificoId } },
+    { arrayFilters: [{ "p.name": WEB_PRODUCT_NAME, "p.contifico_id": { $in: [null, ""] } }] },
+  );
+  return res.modifiedCount;
 }
 
 /** Abre el siguiente lote (lo decide Nicole). */
