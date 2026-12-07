@@ -29,6 +29,9 @@ router.get("/client-links/:token", ClientLinkController.getClientLinkPublic);
 // POST /api/web-orders/client-links/:token/complete
 router.post("/client-links/:token/complete", ClientLinkController.completeClientLinkPublic);
 
+// GET /api/web-orders/whatsapp-sales?from=&to= (ventas por WhatsApp por producto, para las métricas de la tienda)
+router.get("/whatsapp-sales", WebOrderController.getWhatsappSales);
+
 // GET /api/web-orders/stock?contificoId= (lote vigente de la colaboración, todos los canales)
 router.get("/stock", WebOrderController.getLimitedStock);
 
