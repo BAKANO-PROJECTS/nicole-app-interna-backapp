@@ -37,7 +37,16 @@ export async function whatsappSalesByProduct(from: string, to: string) {
     },
     {
       $group: {
-        _id: { cid: "$products.contifico_id", name: "$products.name" },
+        // Mismo producto con el nombre escrito distinto = una fila (por código; sin código, por nombre sin mayúsculas).
+        _id: {
+          $cond: [
+            { $gt: [{ $strLenCP: { $ifNull: ["$products.contifico_id", ""] } }, 0] },
+            "$products.contifico_id",
+            { $concat: ["nombre:", { $toLower: { $trim: { input: "$products.name" } } }] },
+          ],
+        },
+        cid: { $first: "$products.contifico_id" },
+        name: { $first: "$products.name" },
         quantity: { $sum: "$products.quantity" },
         orders: { $addToSet: "$_id" },
         revenue: {
@@ -55,8 +64,8 @@ export async function whatsappSalesByProduct(from: string, to: string) {
     { $limit: 500 },
   ]);
   return rows.map((r: any) => ({
-    contificoId: r._id.cid || "",
-    name: r._id.name,
+    contificoId: r.cid || "",
+    name: r.name,
     quantity: r.quantity,
     cents: Math.round(r.revenue * 100),
   }));
