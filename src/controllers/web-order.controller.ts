@@ -8,6 +8,7 @@ import { normalizeString } from "../utils/string.utils";
 import { deliverySlotsFor } from "../services/delivery-capacity.service";
 import { isDiscarded, restoreFromDiscard } from "../utils/reserva";
 import { stockFor } from "../services/collaboration.service";
+import { whatsappSalesByProduct } from "../services/whatsapp-sales.service";
 
 /**
  * Pedidos que llegan de la tienda online (nicole-tienda-backapp).
@@ -915,6 +916,19 @@ export async function getDeliverySlots(req: Request, res: Response, next: NextFu
   try {
     res.status(HttpStatusCode.Ok).send(await deliverySlotsFor(String(req.query.date || "")));
   } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /api/web-orders/whatsapp-sales?from=AAAA-MM-DD&to=AAAA-MM-DD — ventas de asesores por producto (métricas de la tienda). */
+export async function getWhatsappSales(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.status(HttpStatusCode.Ok).send(await whatsappSalesByProduct(String(req.query.from || ""), String(req.query.to || "")));
+  } catch (error: any) {
+    if (error?.status === 400) {
+      res.status(HttpStatusCode.BadRequest).send({ message: error.message });
+      return;
+    }
     next(error);
   }
 }
