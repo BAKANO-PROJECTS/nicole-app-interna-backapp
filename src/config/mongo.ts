@@ -1,29 +1,45 @@
 import mongoose from "mongoose";
 
-/**
- * Conexión a Mongo resistente para Vercel (serverless):
- * - `ensureDb()` se llama en CADA solicitud (middleware en app.ts): si la instancia quedó sin
- *   conexión (falló al arrancar o se cortó), la rehace en vez de quedar viva sin base. Antes,
- *   un fallo al conectar dejaba la instancia respondiendo "buffering timed out" para siempre.
- * - Pool chico: cada instancia de Vercel abre el suyo y Atlas tiene límite de conexiones.
- */
-let pending: Promise<typeof mongoose> | null = null;
+// Un cliente por instancia de Vercel. El driver recupera la conexión tras
+// cortes transitorios. Solo un fallo inicial o un cierre permite crear otro.
+let client: Promise<typeof mongoose> | undefined;
+let probe: Promise<void> | undefined;
+mongoose.connection.on("close", () => {
+  client = undefined;
+  probe = undefined;
+});
 
 export async function ensureDb(): Promise<void> {
-  const state = mongoose.connection.readyState; // 0 desconectado · 1 conectado · 2 conectando · 3 desconectando
-  if (state === 1) return;
-  if (state === 0 || state === 3) pending = null;
-  if (!pending) {
+  if (mongoose.connection.readyState === 1) return;
+  if (mongoose.connection.readyState === 3) throw new Error("Mongo closing");
+
+  if (!client) {
     const uri = process.env.DB_URI;
     if (!uri) throw new Error("No mongo DB_URI");
-    pending = mongoose
-      .connect(uri, { serverSelectionTimeoutMS: 8000, socketTimeoutMS: 45000, maxPoolSize: 10 })
-      .catch((error) => {
-        pending = null; // la próxima solicitud vuelve a intentar
-        throw error;
-      });
+    client = mongoose.connect(uri, {
+      appName: "nicole-app-interna",
+      maxPoolSize: 3,
+      minPoolSize: 0,
+      maxIdleTimeMS: 60000,
+      serverSelectionTimeoutMS: 8000,
+      socketTimeoutMS: 45000,
+    }).catch((error) => {
+      client = undefined;
+      throw error;
+    });
   }
-  await pending;
+  await client;
+
+  // Tras una suspensión, readyState puede estar desactualizado.
+  // Compartir la comprobación y propagar el fallo al middleware (503).
+  const connection = mongoose.connection;
+  if (connection.readyState !== 1) {
+    if (!connection.db || connection.readyState === 3) throw new Error("Mongo unavailable");
+    probe ??= connection.db.admin().ping().then(() => {}).finally(() => {
+      probe = undefined;
+    });
+    await probe;
+  }
 }
 
 async function dbConnect(): Promise<boolean> {
