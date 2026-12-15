@@ -1,18 +1,10 @@
 import { Router } from "express";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { nicoleWebOrdersOnly } from "../middlewares/webOrdersApiKey.middleware";
 import { OrderModel } from "../models/order.model";
 import { wheelContact, settled } from "../utils/wheel-payment";
 
 const wheel = Router();
-const hash = (v: string) => createHash("sha256").update(v).digest();
-// La integración compartida admite también Sucrée. Estos endpoints son exclusivos de Nicole.
-wheel.use((req, res, next) => {
-  const key = process.env.WEB_ORDERS_API_KEY;
-  if (!key || !timingSafeEqual(hash(key), hash(req.get("x-api-key") || "")))
-    return res.sendStatus(403);
-  res.set("Cache-Control", "no-store");
-  next();
-});
+wheel.use(nicoleWebOrdersOnly);
 const fields =
   "wheelEmail clientLink.customerEmail wheelPaidAt webOrder.externalId contificoSource totalValue payments.monto payments.status payments.forma_cobro isGlobalCourtesy voidedAt productionStage";
 wheel.get("/pending", async (_req, res) => {

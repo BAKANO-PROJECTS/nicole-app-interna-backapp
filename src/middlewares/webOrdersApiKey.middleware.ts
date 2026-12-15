@@ -43,3 +43,15 @@ export function webOrdersApiKeyMiddleware(req: Request, res: Response, next: Nex
 
   next();
 }
+
+// Los datos exclusivos de Nicole no se comparten con la segunda tienda.
+export function nicoleWebOrdersOnly(req: Request, res: Response, next: NextFunction): void {
+  const key = process.env.WEB_ORDERS_API_KEY;
+  const hash = (value: string) => createHash("sha256").update(value).digest();
+  if (!key || !timingSafeEqual(hash(key), hash(req.get("x-api-key") || ""))) {
+    res.sendStatus(403);
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  next();
+}

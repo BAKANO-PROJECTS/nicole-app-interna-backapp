@@ -2,7 +2,8 @@ import wheel from "./wheel.router";
 import express from "express";
 import * as WebOrderController from "../controllers/web-order.controller";
 import * as ClientLinkController from "../controllers/client-link.controller";
-import { webOrdersApiKeyMiddleware } from "../middlewares/webOrdersApiKey.middleware";
+import { purchaseExclusions } from "../services/purchase-exclusions.service";
+import { nicoleWebOrdersOnly, webOrdersApiKeyMiddleware } from "../middlewares/webOrdersApiKey.middleware";
 
 /**
  * Rutas que llama el backapp de la tienda online. Sin JWT: se autentican con
@@ -12,6 +13,14 @@ const router = express.Router();
 
 router.use(webOrdersApiKeyMiddleware);
 router.use("/wheel", wheel);
+
+router.get("/purchase-exclusions", nicoleWebOrdersOnly, async (_req, res) => {
+  try {
+    res.json(await purchaseExclusions());
+  } catch {
+    res.status(503).json({ message: "No se pudieron verificar las compras del día." });
+  }
+});
 
 // GET /api/web-orders/contifico-products?q=
 router.get("/contifico-products", WebOrderController.searchContificoProducts);
