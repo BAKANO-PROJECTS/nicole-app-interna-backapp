@@ -1,3 +1,4 @@
+import {registerWheel} from "../utils/wheel-payment";
 import { randomBytes } from "crypto";
 import axios from "axios";
 import { Types } from "mongoose";
@@ -349,6 +350,7 @@ export async function completeClientLink(token: string, body: any) {
   if (extra.length) order.comments = [order.comments, ...extra].filter(Boolean).join("\n");
   link.clientNotes = notes || undefined;
   if (email && !link.customerEmail) link.customerEmail = email;
+  if (order.wheelPaidAt) registerWheel(order, email);
 
   const [y, m, d] = date.split("-").map(Number);
   order.deliveryDate = new Date(Date.UTC(y, m - 1, d));

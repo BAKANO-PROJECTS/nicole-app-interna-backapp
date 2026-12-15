@@ -1,3 +1,4 @@
+import {registerWheel,paidCents} from "../utils/wheel-payment";
 import { Request, Response, NextFunction } from "express";
 import { alreadyInvoicedMessage, applyIslandSettle, isAppInvoiced } from "../utils/island-settle";
 import { CONTIFICO_CUENTA_BANCARIA_TRA } from "../config/contifico-cobro.config";
@@ -53,6 +54,10 @@ async function withCorrectService<T>(
 export async function createOrder(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const orderData = req.body;
+    const wheelEmail = orderData.wheelEmail;
+    delete orderData.wheelEmail;
+    delete orderData.wheelPaidAt;
+    delete orderData.wheelQueued;
     const jwtUser = req.user;
 
     // Fetch fresh user to avoid stale JWT issues
@@ -287,6 +292,7 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
 
     // 2. Save Order to Database
     const newOrder = new models.orders(orderData);
+    registerWheel(newOrder, wheelEmail);
     await newOrder.save();
 
     if (isClientLink) {
@@ -828,7 +834,11 @@ export async function updateOrder(req: AuthRequest, res: Response, next: NextFun
     const keepWebPayments = isWebOrder && Array.isArray(updateData.payments)
       && updateData.payments.length === 0 && (order.payments || []).length > 0;
     if (updateData.paymentDetails && !keepWebPaymentDetails) order.paymentDetails = updateData.paymentDetails;
-    if (updateData.payments && !keepWebPayments) order.payments = updateData.payments;
+    if (updateData.payments && !keepWebPayments) {
+      const prior = paidCents(order);
+      order.payments = updateData.payments;
+      if (paidCents(order)>prior) registerWheel(order, updateData.wheelEmail);
+    }
     if (updateData.paymentMethod) order.paymentMethod = updateData.paymentMethod;
 
     // Invoice Data updates (if not processed)
@@ -1191,8 +1201,8 @@ export async function rejectWebTransferProof(req: AuthRequest, res: Response, ne
  */
 export async function registerCollection(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const { id } = req.params;
-    const collectionData = req.body;
+    const { id } = req.params as Record<string, string>;
+    const { wheelEmail, ...collectionData } = req.body;
 
     // 1. Validate Order
     const order = await models.orders.findById(id);
@@ -1284,6 +1294,7 @@ export async function registerCollection(req: AuthRequest, res: Response, next: 
       order.paymentMethod = methodMap[collectionData.forma_cobro] || order.paymentMethod;
     }
 
+    if(newAmount>0) registerWheel(order, wheelEmail);
     await order.save();
 
     // 4. Check Invoice Existence
@@ -1641,7 +1652,7 @@ export async function regenerateInvoice(req: AuthRequest, res: Response, next: N
  */
 export async function getInvoicePdf(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
     const order = await models.orders.findById(id);
 
     if (!order || !order.invoiceInfo?.id) {
@@ -1721,7 +1732,7 @@ export async function getInvoicePdfFile(req: AuthRequest, res: Response, next: N
  */
 export async function getInvoiceAuthStatus(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
     const order = await models.orders.findById(id);
 
     if (!order || !order.invoiceInfo?.id) {
@@ -1749,7 +1760,7 @@ export async function getInvoiceAuthStatus(req: AuthRequest, res: Response, next
  */
 export async function triggerInvoiceAuth(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
     const order = await models.orders.findById(id);
 
     if (!order || !order.invoiceInfo?.id) {
@@ -2284,7 +2295,9 @@ export async function settleOrderInIsland(req: AuthRequest, res: Response) {
       res.status(HttpStatusCode.Conflict).send({ message: alreadyInvoicedMessage(order) });
       return;
     }
+    const prior = paidCents(order);
     applyIslandSettle(order, islandName, `Settled in ${islandName}`);
+    if (paidCents(order)>prior) registerWheel(order, req.body.wheelEmail);
 
     await order.save();
 

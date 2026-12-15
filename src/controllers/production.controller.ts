@@ -36,7 +36,7 @@ export async function getAllProductionOrders(req: Request, res: Response) {
 
 export async function updateProductionTask(req: AuthRequest, res: Response) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
     const { stage, notes } = req.body;
     const userIdentifier = req.user?.name || req.user?.email || "Producción";
     const updatedTask = await productionService.updateTask(id, { stage, notes }, userIdentifier);
@@ -80,7 +80,7 @@ export async function getItemsSummary(req: Request, res: Response) {
 
 export async function registerDispatchOrder(req: Request, res: Response) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
     // Body: { destination, items, notes, reportedBy }
     const result = await productionService.registerDispatch(id, req.body);
     res.status(HttpStatusCode.Ok).send({ message: "Dispatch reported successfully.", data: result });
@@ -142,7 +142,7 @@ export async function registerDispatchProgress(req: AuthRequest, res: Response) 
 
 export async function editDispatchOrder(req: Request, res: Response) {
   try {
-    const { id, dispatchId } = req.params;
+    const { id, dispatchId } = req.params as Record<string, string>;
     // Body: { items, notes }
     const result = await productionService.updateDispatch(id, dispatchId, req.body);
     res.status(HttpStatusCode.Ok).send({ message: "Dispatch updated successfully.", data: result });
@@ -155,7 +155,7 @@ export async function editDispatchOrder(req: Request, res: Response) {
 
 export async function updateItemStatus(req: AuthRequest, res: Response) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
     const { productName, status, notes } = req.body;
     const userIdentifier = req.user?.name || req.user?.email || "Producción";
 
@@ -221,7 +221,7 @@ export async function batchRegisterProgress(req: Request, res: Response) {
 
 export async function voidOrder(req: Request, res: Response) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
     const result = await productionService.voidOrder(id);
     res.status(HttpStatusCode.Ok).send({ message: "Order voided", data: result });
   } catch (error: any) {
@@ -231,7 +231,7 @@ export async function voidOrder(req: Request, res: Response) {
 
 export async function revertOrder(req: Request, res: Response) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
     const result = await productionService.revertOrder(id);
     res.status(HttpStatusCode.Ok).send({ message: "Order reverted to production", data: result });
   } catch (error: any) {
@@ -241,7 +241,7 @@ export async function revertOrder(req: Request, res: Response) {
 
 export async function restoreOrder(req: Request, res: Response) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
     const result = await productionService.restoreOrder(id);
     res.status(HttpStatusCode.Ok).send({ message: "Order restored", data: result });
   } catch (error: any) {
@@ -251,7 +251,7 @@ export async function restoreOrder(req: Request, res: Response) {
 }
 export async function returnOrder(req: Request, res: Response) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
     const { notes, reportedBy } = req.body;
 
     if (!notes) {

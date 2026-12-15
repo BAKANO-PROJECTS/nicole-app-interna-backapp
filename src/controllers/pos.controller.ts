@@ -70,7 +70,7 @@ export async function getIncomingDispatches(req: Request, res: Response) {
  */
 export async function confirmReception(req: Request, res: Response) {
   try {
-    const { orderId, dispatchId } = req.params;
+    const { orderId, dispatchId } = req.params as Record<string, string>;
     const { receivedBy, receptionNotes, items } = req.body;
 
     if (!items || !Array.isArray(items)) {
@@ -154,7 +154,7 @@ export async function getPickupOrders(req: Request, res: Response) {
  */
 export async function deliverPickupOrder(req: Request, res: Response) {
   try {
-    const { orderId } = req.params;
+    const { orderId } = req.params as Record<string, string>;
 
     const result = await posService.markAsDelivered(orderId);
 
@@ -232,7 +232,7 @@ export async function upsertRestockObjective(req: Request, res: Response): Promi
 export async function deleteRestockObjective(req: Request, res: Response): Promise<void> {
   try {
     const { branch } = req.query;
-    const { productName } = req.params;
+    const { productName } = req.params as Record<string, string>;
 
     if (!branch || !productName) {
       res.status(HttpStatusCode.BadRequest).send({ message: "branch query param and productName path param are required." });
@@ -439,7 +439,7 @@ export async function getRestockLeftovers(req: Request, res: Response): Promise<
  */
 export async function settleOrder(req: Request, res: Response): Promise<void> {
   try {
-    const { orderId } = req.params;
+    const { orderId } = req.params as Record<string, string>;
     const { islandName } = req.body;
 
     if (!islandName) {

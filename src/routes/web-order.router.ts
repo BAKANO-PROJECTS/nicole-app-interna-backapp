@@ -1,3 +1,4 @@
+import wheel from "./wheel.router";
 import express from "express";
 import * as WebOrderController from "../controllers/web-order.controller";
 import * as ClientLinkController from "../controllers/client-link.controller";
@@ -10,6 +11,7 @@ import { webOrdersApiKeyMiddleware } from "../middlewares/webOrdersApiKey.middle
 const router = express.Router();
 
 router.use(webOrdersApiKeyMiddleware);
+router.use("/wheel", wheel);
 
 // GET /api/web-orders/contifico-products?q=
 router.get("/contifico-products", WebOrderController.searchContificoProducts);

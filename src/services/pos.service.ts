@@ -1,3 +1,4 @@
+import {registerWheel,paidCents} from "../utils/wheel-payment";
 import { models } from "../models";
 import { applyIslandSettle } from "../utils/island-settle";
 import { Types } from "mongoose";
@@ -225,8 +226,10 @@ export class POSService {
 
     // Ya facturado por la app: la caja no lo factura ni se suma pago.
     // Con saldo: pago ISLA solo por lo que falta (antes se sumaba el total).
+    const prior = paidCents(order);
     const result = applyIslandSettle(order, islandName, `Settled in ${islandName} (POS Bulk)`);
     if (result === "ALREADY_INVOICED") return order;
+    if (paidCents(order)>prior) registerWheel(order);
 
     await order.save();
     return order;

@@ -26,7 +26,7 @@ async function createMovement(req: IAuthRequest, res: Response, next: NextFuncti
 // --- Stock by location (aggregated from movements) ---
 async function getStockByLocation(req: Request, res: Response, next: NextFunction) {
   try {
-    const { rawMaterialId } = req.params;
+    const { rawMaterialId } = req.params as Record<string, string>;
 
     if (!Types.ObjectId.isValid(rawMaterialId)) {
       return res.status(400).send({ message: "Invalid raw material ID." });

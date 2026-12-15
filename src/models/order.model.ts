@@ -112,6 +112,9 @@ export interface IClientLink {
 }
 
 export interface IOrder extends Document {
+  wheelEmail?: string;
+  wheelPaidAt?: Date;
+  wheelQueued?: boolean;
   deliveryPerson?: {
     name: string;
     identification: string;
@@ -242,6 +245,9 @@ const OrderSchema = new Schema<IOrder>(
       identification: { type: String },
       personId: { type: Schema.Types.ObjectId, ref: "DeliveryPerson" }
     },
+    wheelEmail: { type: String, trim: true, lowercase: true },
+    wheelPaidAt: Date,
+    wheelQueued: Boolean,
     orderDate: { type: Date, required: true },
     deliveryDate: {
       type: Date,
@@ -457,6 +463,7 @@ const OrderSchema = new Schema<IOrder>(
 
 // Idempotencia de la tienda online: un externalId = un pedido. Sparse para que los
 // pedidos manuales (sin webOrder) no choquen entre sí.
+OrderSchema.index({wheelQueued:1,wheelPaidAt:1},{partialFilterExpression:{wheelQueued:true}});
 OrderSchema.index({ "webOrder.externalId": 1 }, { unique: true, sparse: true });
 
 OrderSchema.index({ "clientLink.token": 1 }, { unique: true, sparse: true });

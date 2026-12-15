@@ -149,7 +149,7 @@ export async function updateUser(
   next: NextFunction
 ) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
 
     const role = await requesterRole(req);
     if (role === "SUPPLY_CHAIN_MANAGER") {
@@ -177,7 +177,7 @@ export async function deleteUser(
   next: NextFunction
 ) {
   try {
-    const { id } = req.params;
+    const { id } = req.params as Record<string, string>;
 
     // Prevent self-deletion
     if (req.user?.id === id) {
