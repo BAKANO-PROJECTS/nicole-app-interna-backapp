@@ -24,13 +24,13 @@ export const hlConfigured = (acc: CrmAccount = "nicole") => {
 export const configuredAccounts = (): CrmAccount[] => (["nicole", "sucree"] as CrmAccount[]).filter((a) => hlConfigured(a));
 export const locationId = (acc: CrmAccount = "nicole") => String(creds(acc).location || "");
 
-export async function hl<T = any>(acc: CrmAccount, path: string, init: { method?: "GET" | "POST"; body?: unknown } = {}): Promise<T> {
+export async function hl<T = any>(acc: CrmAccount, path: string, init: { method?: "GET" | "POST"; body?: unknown; version?: "v3" } = {}): Promise<T> {
   if (!hlConfigured(acc)) throw new Error(`El CRM de ${CRM_LABEL[acc]} no está configurado.`);
   const res = await fetch(`${BASE}${path}`, {
     method: init.method || "GET",
     headers: {
       Authorization: `Bearer ${creds(acc).pit}`,
-      Version: "2021-07-28",
+      Version: init.version || "2021-07-28",
       Accept: "application/json",
       ...(init.body ? { "Content-Type": "application/json" } : {}),
     },

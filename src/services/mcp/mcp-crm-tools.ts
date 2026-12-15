@@ -1,3 +1,4 @@
+import { trace, whatsappReport } from "./whatsapp-report";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
@@ -180,6 +181,28 @@ export function registerCrmTools(server: McpServer) {
   );
 
   reg(server)(
+    "crm_envios_whatsapp",
+    {
+      title: "Envíos masivos y respuestas de WhatsApp",
+      description: "Por fecha de envío en Ecuador. Por defecto incluye bulk_actions, campaign y workflow. Filtra por origen, texto o grupo. Hasta incluye respuestas posteriores (máximo 7 días contando el envío). Pagina grupos y respuestas por separado con la misma página. Los grupos por texto no acreditan un lote oficial. Revisa intención e historial con crm_mensajes.",
+      inputSchema: {
+        marca: Marca, fecha: YMD, hasta: YMD.optional(),
+        origen: z.enum(["bulk_actions","campaign","workflow","api","app","desconocido"]).optional(),
+        texto: z.string().trim().min(1).max(256).optional(), grupo: z.string().regex(/^[a-f0-9]{16}$/).optional(),
+        pagina: z.number().int().min(1).default(1), limite: z.number().int().min(1).max(100).default(40),
+      },
+      annotations: READ_ONLY,
+    },
+    async (args: any) => {
+      try {
+        return json(await whatsappReport(pick(args.marca), { ...args, hasta: args.hasta || args.fecha }));
+      } catch (e) {
+        return fail(e);
+      }
+    }
+  );
+
+  reg(server)(
     "crm_mensajes",
     {
       title: "Mensajes de una conversación",
@@ -205,6 +228,7 @@ export function registerCrmTools(server: McpServer) {
         return json(
           msgs
             .map((m) => ({
+              ...trace(m),
               fecha: ec(m.dateAdded),
               de: m.direction === "inbound" ? "cliente" : team.get(m.userId) || (m.source === "workflow" ? "automatización" : "equipo"),
               canal: m.messageType,
