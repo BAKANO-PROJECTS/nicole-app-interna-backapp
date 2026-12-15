@@ -73,12 +73,20 @@ export async function invoiceBuyers(date: string, key: string, request = fetch):
   throw Error("Lectura incompleta");
 }
 
+// El segundo lote también debe excluir a quienes compraron después del último envío del 15.
+export async function campaignBuyers(
+  date: string,
+  orders = internalBuyers,
+  invoices: (day: string) => Promise<Buyer[]> = day => invoiceBuyers(day, process.env.CONTIFICO_API_KEY || ""),
+) {
+  const days = date === "2026-12-16" ? ["2026-12-15", date] : [date];
+  const buyers = await Promise.all(days.flatMap(day => [orders(day), invoices(day)]));
+  return { date, ...purchaseHashes(buyers.flat()) };
+}
+
 export async function purchaseExclusions() {
   const date = ecuadorDay(new Date());
-  const [orders, invoices] = await Promise.all([
-    internalBuyers(date),
-    invoiceBuyers(date, process.env.CONTIFICO_API_KEY || ""),
-  ]);
+  const result = await campaignBuyers(date);
   if (date !== ecuadorDay(new Date())) throw Error("Cambio de día");
-  return { date, ...purchaseHashes([...orders, ...invoices]) };
+  return result;
 }

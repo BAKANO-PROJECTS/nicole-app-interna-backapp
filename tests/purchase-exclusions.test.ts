@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { purchaseHashes, ecuadorDay, invoiceBuyers } from "../src/services/purchase-exclusions.service";
+import { campaignBuyers, purchaseHashes, ecuadorDay, invoiceBuyers } from "../src/services/purchase-exclusions.service";
 
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 test("El día de Nicole cambia a las 05:00 UTC", () => {
@@ -25,4 +25,25 @@ test("Se exige completar la paginación de Contífico y se ignoran las anuladas"
   await assert.rejects(read(Response.json(page)));
   await assert.rejects(read(Response.json({})));
   await assert.rejects(read(new Response(null, { status: 503 })));
+});
+test("El 16 acumula las dos fuentes del 15 y del 16 manteniendo la fecha actual", async () => {
+  const orders = async (day: string) => [{ email: day + "@example.org" }];
+  const invoices = async (day: string) => [{ cedula: day.replaceAll("-", "") + "01" }];
+  const result = await campaignBuyers("2026-12-16", orders, invoices);
+  assert.deepEqual(result, {
+    date: "2026-12-16",
+    emails: ["2026-12-15@example.org", "2026-12-16@example.org"].map(sha),
+    ids: ["2026121501", "2026121601"].map(sha),
+  });
+  for (const date of ["2026-12-15", "2026-12-17"]) {
+    const other = await campaignBuyers(date, orders, invoices);
+    assert.deepEqual(other.emails, [sha(date + "@example.org")]);
+    assert.equal(other.ids.length, 1);
+  }
+  const unavailable = async (day: string) => {
+    if (day === "2026-12-15") throw Error("indisponible");
+    return [];
+  };
+  await assert.rejects(campaignBuyers("2026-12-16", unavailable, invoices));
+  await assert.rejects(campaignBuyers("2026-12-16", orders, unavailable));
 });
