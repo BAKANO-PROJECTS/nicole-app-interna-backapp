@@ -415,7 +415,37 @@ export class ContificoService {
    * Get products from Contífico
    * @param options Search options (filtro, codigo_barra, categoria_id)
    */
-  async getProducts(options: { filtro?: string; codigo_barra?: string; categoria_id?: string; result_size?: number; result_page?: number } = {}) {
+  // Solo para pedidos. Facturación y sincronización siguen consultando en vivo.
+  async searchOrderProducts(options: Parameters<ContificoService["getProducts"]>[0] = {}) {
+    try {
+      const products = await this.getProducts(options, 3500);
+      if (!Array.isArray(products)) throw new Error("Respuesta de productos inválida");
+      return products;
+    } catch (error) {
+      const key = `${this.source}:productos`;
+      const snapshot = catalogMem.get(key) ?? (mongoose.connection.readyState === 1
+        ? await catalogCol().findOne({ _id: key })
+        : null);
+      if (!snapshot?.data.length || Date.now() - Number(snapshot.at) >= CATALOG_MAX_STALE_MS) throw error;
+
+      const normalize = (value: unknown) => String(value ?? "").normalize("NFD")
+        .replace(/\p{M}/gu, "").toLowerCase().trim();
+      const terms = normalize(options.filtro).split(/\s+/);
+      const size = Math.max(1, Math.floor(options.result_size || 20));
+      const start = (Math.max(1, Math.floor(options.result_page || 1)) - 1) * size;
+      const matches = snapshot.data.filter(p => {
+        if (!p?.id || p.estado !== "A") return false;
+        if (options.codigo_barra && p.codigo_barra !== options.codigo_barra) return false;
+        if (options.categoria_id && p.categoria_id !== options.categoria_id) return false;
+        const searchable = normalize([p.nombre, p.codigo, p.codigo_barra].join(" "));
+        return terms.every(term => searchable.includes(term));
+      }).slice(start, start + size);
+      console.warn("Catálogo de respaldo para pedidos", this.source, snapshot.data.length, matches.length);
+      return matches;
+    }
+  }
+
+  async getProducts(options: { filtro?: string; codigo_barra?: string; categoria_id?: string; result_size?: number; result_page?: number } = {}, timeout = 0) {
     try {
       const params: any = {};
 
@@ -430,6 +460,7 @@ export class ContificoService {
         headers: {
           Authorization: this.apiKey,
         },
+        timeout,
         params,
       });
 

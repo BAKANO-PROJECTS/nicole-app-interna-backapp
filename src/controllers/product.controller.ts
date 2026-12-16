@@ -37,7 +37,7 @@ export async function getProducts(req: AuthRequest, res: Response, next: NextFun
     // --- Fetch Nicole ---
     if (userSource === 'nicole' || userSource === 'both') {
       try {
-        const nicoleProducts = await nicoleService.getProducts(searchOptions);
+        const nicoleProducts = await nicoleService.searchOrderProducts(searchOptions);
         const tagged = (nicoleProducts || []).map((p: any) => ({
           ...p,
           source: 'nicole' // Etiqueta para identificar el negocio en el frontend
@@ -52,7 +52,7 @@ export async function getProducts(req: AuthRequest, res: Response, next: NextFun
     // --- Fetch Sucree ---
     if (userSource === 'sucree' || userSource === 'both') {
       try {
-        const sucreeProducts = await sucreeService.getProducts(searchOptions);
+        const sucreeProducts = await sucreeService.searchOrderProducts(searchOptions);
         const tagged = (sucreeProducts || []).map((p: any) => ({
           ...p,
           source: 'sucree' // Etiqueta para identificar el negocio en el frontend
