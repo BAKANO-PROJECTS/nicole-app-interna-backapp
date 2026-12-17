@@ -1,5 +1,6 @@
 import express from "express";
 import * as OrderController from "../controllers/order.controller";
+import { setDeliveryManaged } from "../controllers/delivery-managed.controller";
 import * as ClientLinkController from "../controllers/client-link.controller";
 import * as ReservaController from "../controllers/reserva.controller";
 import { authMiddleware } from "../middlewares/auth.middleware";
@@ -84,6 +85,8 @@ router.post("/:id/invoice/regenerate", authMiddleware as any, OrderController.re
 
 // POST /api/orders/:id/settle-island
 router.post("/:id/settle-island", authMiddleware as any, OrderController.settleOrderInIsland);
+
+router.patch("/:id/delivery-managed", authMiddleware as any, setDeliveryManaged);
 
 // PATCH /api/orders/:id/web-managed — pedido de la tienda online marcado como gestionado
 router.patch("/:id/web-managed", authMiddleware as any, OrderController.markWebOrderManaged);
