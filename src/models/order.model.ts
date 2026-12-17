@@ -124,6 +124,8 @@ export interface IOrder extends Document {
   /** null solo mientras el link de gestión está pendiente. */
   deliveryDate: Date | null;
   deliveryTime?: string;
+  /** Coordinación del transporte, independiente del cobro y del estado web. */
+  deliveryManaged?: boolean;
   customerName: string;
   customerPhone: string;
   salesChannel: string;
@@ -258,6 +260,7 @@ const OrderSchema = new Schema<IOrder>(
       default: undefined,
     },
     deliveryTime: { type: String, required: false },
+    deliveryManaged: Boolean,
     customerName: { type: String, required: true },
     customerPhone: { type: String, required: true },
     salesChannel: { type: String, required: true },
