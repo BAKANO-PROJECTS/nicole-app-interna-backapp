@@ -5,6 +5,7 @@ import { CONTIFICO_CUENTA_BANCARIA_TRA } from "../config/contifico-cobro.config"
 import { isPrecioIvaIncluido, lineDiscountPercent } from "../config/precio-final.config";
 import axios, { HttpStatusCode } from "axios";
 import { models } from "../models";
+import { deliveryFilter, listByDeliveryTime } from "../services/order-delivery.service";
 import { ContificoService, assertWebOrderProductsLinked } from "../services/contifico.service";
 import CustomError from "../errors/customError.error";
 import { getECDateRange } from "../utils/date.utils";
@@ -58,6 +59,7 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
     delete orderData.wheelEmail;
     delete orderData.wheelPaidAt;
     delete orderData.wheelQueued;
+    delete orderData.deliveryManaged;
     const jwtUser = req.user;
 
     // Fetch fresh user to avoid stale JWT issues
@@ -404,7 +406,12 @@ export async function getOrders(req: AuthRequest, res: Response, next: NextFunct
     const currentRole = currentUser?.role?.toUpperCase();
 
     // Las reservas descartadas solo se ven en el panel de reservas.
-    const query: any = { ...NOT_DISCARDED };
+    const delivery = deliveryFilter(req.query.deliveryManaged);
+    if (!delivery) {
+      res.status(HttpStatusCode.BadRequest).send({ message: "Filtro de delivery inválido." });
+      return;
+    }
+    const query: any = { ...NOT_DISCARDED, ...delivery };
 
     // Pedidos de la tienda online por gestionar (status PENDIENTE_GESTION).
     const webPending = req.query.webPending === 'true';
@@ -500,10 +507,9 @@ export async function getOrders(req: AuthRequest, res: Response, next: NextFunct
     const limit = (search || startDate || endDate) ? 500 : 100;
     const sortField = req.query.dateType === 'createdAt' ? 'createdAt' : 'deliveryDate';
 
-    const orders = await models.orders
-      .find(query)
-      .sort({ [sortField]: -1, createdAt: -1 }) // Sort by selected date field primarily
-      .limit(limit);
+    const orders = req.query.dateType === "deliveryDate"
+      ? await listByDeliveryTime(query, limit)
+      : await models.orders.find(query).sort({ [sortField]: -1, createdAt: -1 }).limit(limit);
 
     res.status(HttpStatusCode.Ok).send(orders);
     return;
