@@ -53,14 +53,15 @@ async function seedSellers() {
     await SellerModel.updateOne(
       { contificoSource: seller.source, identification: seller.identification },
       {
-        // El nombre y el ID de Contífico se refrescan siempre para que un cambio
-        // en el ERP no deje al catálogo apuntando a una persona equivocada.
-        $set: {
+        // Un arranque en frío no debe sobrescribir cambios del catálogo de vendedores.
+        $setOnInsert: {
+          contificoSource: seller.source,
+          identification: seller.identification,
+          isActive: true,
           name: seller.name,
           contificoPersonId: seller.contificoPersonId,
           sortOrder: seller.sortOrder,
         },
-        $setOnInsert: { contificoSource: seller.source, identification: seller.identification, isActive: true },
       },
       { upsert: true }
     );
