@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { HttpStatusCode } from "axios";
+import { queueSucreeInvoice } from "../services/sucree-invoices.service";
+import { sucreeProductId } from "../services/sucree-catalog.service";
 import { models } from "../models";
 import { ContificoService } from "../services/contifico.service";
 import { isPrecioIvaIncluido, CONTIFICO_DELIVERY_ID } from "../config/precio-final.config";
@@ -19,8 +21,7 @@ import { whatsappSalesByProduct } from "../services/whatsapp-sales.service";
  *
  * El pedido entra como cualquier otro de la app interna, con canal
  * "Tienda Online" y `status: "PENDIENTE_GESTION"` para que el equipo lo
- * revise, lo facture y lo mande a producción como siempre. No se toca
- * `invoiceStatus`: la facturación sigue siendo manual / por el cron habitual.
+ * revise y lo mande a producción. Sucrée factura al confirmar el pago completo.
  */
 
 export const WEB_ORDER_CHANNEL = "Tienda Online";
@@ -102,7 +103,7 @@ export function applyWebPayment(order: any, method: string, reference: string, c
           forma_cobro: "TRA",
           monto,
           numero_comprobante: reference,
-          cuenta_bancaria_id: CONTIFICO_CUENTA_BANCARIA_TRA,
+          ...(order.contificoSource === "sucree" ? {} : { cuenta_bancaria_id: CONTIFICO_CUENTA_BANCARIA_TRA }),
         };
 
   order.paymentDetails = { ...base, fecha: todayInGuayaquil() };
@@ -110,8 +111,12 @@ export function applyWebPayment(order: any, method: string, reference: string, c
   return true;
 }
 
-/** Deja el pedido web pagado en cola para la facturación automática (cron nocturno). */
+/** Deja el pedido web pagado en cola para la facturación automática. */
 export function queueWebInvoice(order: any) {
+  if (order.contificoSource === "sucree") {
+    queueSucreeInvoice(order);
+    return;
+  }
   if (order.invoiceNeeded && order.invoiceData?.ruc && order.invoiceStatus !== "PROCESSED") {
     order.invoiceStatus = "PENDING";
   }
@@ -338,7 +343,7 @@ export async function createWebOrder(req: Request, res: Response, next: NextFunc
       );
       for (const p of products) {
         if (p.contifico_id) continue;
-        const id = catalog ? matchContificoIdByName(catalog, p.name) : undefined;
+        const id = !catalog ? undefined : source === "sucree" ? sucreeProductId(p.name, catalog) : matchContificoIdByName(catalog, p.name);
         if (id) p.contifico_id = id;
         else unmatched.push(p.name);
       }
@@ -613,7 +618,7 @@ export async function updateWebOrderPayment(req: Request, res: Response, next: N
 
 /**
  * GET /api/web-orders/contifico-products?q=
- * Hasta 30 productos de la cuenta Nicole (catálogo cacheado) para que el admin de
+ * Hasta 30 productos de la cuenta de la tienda (catálogo cacheado) para que el admin de
  * la tienda vincule sus productos con Contífico.
  */
 export async function searchContificoProducts(req: Request, res: Response, next: NextFunction) {
@@ -621,7 +626,7 @@ export async function searchContificoProducts(req: Request, res: Response, next:
     const q = normalizeString(String(req.query.q ?? ""));
     let catalog: any[];
     try {
-      catalog = await nicoleContificoService.getCachedProducts();
+      catalog = await (res.locals.storeSource === "sucree" ? sucreeContificoService : nicoleContificoService).getCachedProducts();
     } catch (error: any) {
       console.error("❌ [web-orders] Contífico no respondió:", error?.message || error);
       res.status(HttpStatusCode.BadGateway).send({ message: "No se pudo consultar el catálogo de Contífico." });
