@@ -295,6 +295,7 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
     // 2. Save Order to Database
     delete orderData.invoiceQueuedAt;
     delete orderData.invoiceSubmissionAt;
+    delete orderData.invoiceRejectedAttemptAt;
     delete orderData.invoiceNextSriCheck;
     const newOrder = new models.orders(orderData);
     queueSucreeInvoice(newOrder);
@@ -1413,7 +1414,7 @@ export async function generateInvoice(req: AuthRequest, res: Response, next: Nex
 
     // El botón y el cron deben competir por la misma reserva atómica.
     if (order.invoiceQueuedAt && order.contificoSource === "sucree") {
-      const result = await issueSucreeInvoice(order);
+      const result = await issueSucreeInvoice(order, undefined, true);
       if (!result.ok) {
         res.status(409).send({ message: result.error });
         return;
@@ -1556,6 +1557,10 @@ export async function regenerateInvoice(req: AuthRequest, res: Response, next: N
     assertWebOrderProductsLinked(order);
 
     const existingDocId = (order as any).invoiceInfo?.id;
+    if (!existingDocId && order.invoiceQueuedAt && order.contificoSource === "sucree") {
+      res.status(409).send({ message: "Usa Generar Factura Electrónica para comprobar el intento anterior." });
+      return;
+    }
     const forceNew = req.query.force === 'true';
     let svc = getContificoService((order as any).contificoSource);
     let invoiceResponse: any;
@@ -1578,6 +1583,10 @@ export async function regenerateInvoice(req: AuthRequest, res: Response, next: N
         invoiceResponse = await svc.repairDocument(existingDocId, order);
         console.log(`✅ [regenerate] PUT repair succeeded for doc ${existingDocId}`);
       } catch (repairErr: any) {
+        if (repairErr instanceof CustomError) {
+          res.status(repairErr.status).send({ message: repairErr.message });
+          return;
+        }
         // Si PUT falla (ej: doc ya autorizado o no se puede modificar),
         // crear un documento nuevo en Contífico
         console.warn(`⚠️ [regenerate] PUT repair failed: ${repairErr.message}. Creating new document...`);
@@ -1887,6 +1896,9 @@ export async function batchReauthorizeInvoices(req: AuthRequest, res: Response, 
       // Pedido web con ítems sin código: falla aquí, antes de soltar la referencia al documento.
       assertWebOrderProductsLinked(order);
 
+      if (order.invoiceQueuedAt && !order.invoiceInfo?.id) {
+        return { orderId, customerName, action: "skipped", detail: "Emisión protegida por la cola de Sucrée." };
+      }
       // Case A: no invoiceInfo at all → create from scratch
       if (!order.invoiceInfo?.id) {
         order.invoiceStatus = "PENDING";
@@ -2003,7 +2015,10 @@ export async function batchReauthorizeInvoices(req: AuthRequest, res: Response, 
       let invoiceResponse: any = null;
 
       if (existingDocId) {
-        try { invoiceResponse = await svc.repairDocument(existingDocId, order); } catch { invoiceResponse = null; }
+        try { invoiceResponse = await svc.repairDocument(existingDocId, order); } catch (err) {
+          if (err instanceof CustomError) return { orderId, customerName, action: "failed", detail: err.message };
+          invoiceResponse = null;
+        }
       }
 
       if (!invoiceResponse || invoiceResponse?.error) {
