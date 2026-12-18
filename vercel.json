@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "crons": [{ "path": "/api/orders/sucree-invoices/cron", "schedule": "*/2 * * * *" }],
   "builds": [
     {
       "src": "src/index.ts",
