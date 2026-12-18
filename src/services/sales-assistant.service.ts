@@ -362,7 +362,7 @@ async function appTasks(): Promise<AppTask[]> {
     const marca = o.contificoSource === "sucree" ? "sucree" : "nicole";
     const name = o.clientLink?.buyer?.name || o.customerName;
     const paid = hasPayment(o);
-    const url = clientLinkUrl(o.clientLink.token);
+    const url = clientLinkUrl(o.clientLink.token, marca);
     items.push({ contexto: paid
       ? `Pagó ${money(o.totalValue)} (${productsOf(o)}). Falta que elija fecha, hora y dirección de entrega en su link: ${url}`
       : `Tiene el link de su pedido sin completar (${productsOf(o)}, total ${money(o.totalValue)}): ${url}`,
