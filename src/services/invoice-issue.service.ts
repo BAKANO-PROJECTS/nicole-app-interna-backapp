@@ -1,3 +1,4 @@
+import { issueSucreeInvoice } from "./sucree-invoices.service";
 import { models } from "../models";
 import { ContificoService } from "./contifico.service";
 import { isPosInvoice, posInvoiceMessage } from "../utils/pos-invoice";
@@ -38,6 +39,10 @@ export async function issueInvoiceNow(orderId: string): Promise<{ ok: boolean; e
   // Hoy para hoy desde el punto de venta: la factura la emite la caja (evita la doble factura).
   if (isPosInvoice(order)) return { ok: false, error: posInvoiceMessage(order) };
 
+  if (order.contificoSource === "sucree") {
+    if (!order.invoiceQueuedAt) return { ok: false, error: "Falta confirmar el cobro completo o revisar el pedido." };
+    return issueSucreeInvoice(order);
+  }
   order.invoiceNeeded = true;
   try {
     let svc = order.contificoSource === "sucree" ? services.sucree : services.nicole;
