@@ -292,6 +292,18 @@ export class ContificoService {
       total_iva = Number((subtotal_15 * 0.15).toFixed(2));
       total_final = subtotal_0 + subtotal_15 + total_iva;
 
+      // Los precios finales de la tienda ya incluyen IVA. Conciliar el centavo
+      // de redondeo contra el cobro, sin cambiar el precio ni la base de la línea.
+      if (orderData.invoiceQueuedAt && this.source === "sucree") {
+        const paid = Math.round(orderData.totalValue * 100);
+        const delta = paid - Math.round(total_final * 100);
+        if (!Number.isFinite(delta) || Math.abs(delta) > 1) {
+          return { error: "El detalle no cuadra con el importe pagado." };
+        }
+        total_iva = (paid - Math.round(subtotal_15 * 100)) / 100;
+        total_final = paid / 100;
+      }
+
       // 2. Prepare Payload
       // Número de documento de la serie principal (001-001 = Matriz / CDP).
       // El secuencial sale de un contador atómico en Mongo, sembrado con el último
@@ -324,6 +336,9 @@ export class ContificoService {
       // emite con los datos oficiales del SRI (mismo bloque que el fallback de abajo).
       const isConsumidorFinal = /^9{10}(9{3})?$/.test(rawId);
       const personaOk = isConsumidorFinal ? false : await this.ensurePersonaTipo(rawId, computedTipo);
+      if (this.source === "sucree" && !personaOk && !isConsumidorFinal) {
+        return { error: "Revisar identificación en Contífico. Se conserva el titular solicitado." };
+      }
       let invoiceRuc = computedRuc;
       let invoiceCedula = computedCedula;
       let invoiceTipo = computedTipo;
@@ -356,7 +371,7 @@ export class ContificoService {
 
       const payload = {
         pos: POS_DULCERIA_ID,
-        fecha_emision: new Date().toLocaleDateString("en-GB"), // DD/MM/YYYY
+        fecha_emision: new Date().toLocaleDateString("en-GB", { timeZone: "America/Guayaquil" }), // DD/MM/YYYY
         tipo_documento: "FAC",
         documento: docNumber,
         estado: "P",
@@ -386,6 +401,7 @@ export class ContificoService {
 
 
       const response = await axios.post(`${this.baseUrl}/documento/`, payload, {
+        timeout: 30000,
         headers: {
           Authorization: this.apiKey,
           "Content-Type": "application/json",
@@ -619,12 +635,16 @@ export class ContificoService {
         }
       }
 
-      // Toda transferencia entra a la misma cuenta: Banco Guayaquil.
-      // Se fija el ID, no el nombre — ver contifico-cobro.config.ts para el
-      // porqué (la cuenta está registrada como "Banco Guayquil", sin la "a",
-      // así que empatar por nombre fallaba y caía al primer banco de la lista).
+      // Cada cuenta de Contífico tiene su propio catálogo bancario.
       if (payload.forma_cobro === 'TRA') {
-        payload.cuenta_bancaria_id = CONTIFICO_CUENTA_BANCARIA_TRA;
+        if (this.source === "sucree") {
+          const banks = (await this.getBankAccounts()).filter((b: any) =>
+            b.estado === "A" && /^banco internacional$/i.test(String(b.nombre).trim()));
+          if (banks.length !== 1 || !banks[0].id) throw new Error("Revisar Banco Internacional en Sucrée.");
+          payload.cuenta_bancaria_id = banks[0].id;
+        } else {
+          payload.cuenta_bancaria_id = CONTIFICO_CUENTA_BANCARIA_TRA;
+        }
         if (!payload.tipo_ping) payload.tipo_ping = "D"; // D = Depósito
       }
 
