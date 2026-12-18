@@ -76,6 +76,7 @@ export class EmailService {
    * para que un correo caído no tumbe el flujo que lo dispara.
    */
   async sendBranded(params: {
+    brand?: "Sucrée" | "Nicole Pastry Arts";
     to: string | string[];
     subject: string;
     bodyHtml: string;
@@ -85,9 +86,14 @@ export class EmailService {
     const recipients = (Array.isArray(params.to) ? params.to : [params.to]).filter(Boolean);
     if (!recipients.length || !process.env.RESEND_API_KEY) return false;
 
+    const sucree = params.brand === "Sucrée";
+    const brand = sucree ? "Sucrée" : "Nicole Pastry Arts";
+    const accent = sucree ? "#1b2342" : "#7c3aed";
+    // Se conserva la dirección verificada de la app, cambiando solo el nombre visible.
+    const from = sucree ? `${brand} <${FROM_ADDRESS.match(/<([^>]+)>/)?.[1] || FROM_ADDRESS}>` : FROM_ADDRESS;
     const button = params.cta
       ? `<tr><td align="center" style="padding:24px 0 8px;">
-          <a href="${params.cta.url}" style="background:#7c3aed;color:#ffffff;text-decoration:none;padding:14px 32px;border-radius:10px;font-weight:bold;font-size:15px;display:inline-block;">${params.cta.label}</a>
+          <a href="${params.cta.url}" style="background:${accent};color:#ffffff;text-decoration:none;padding:14px 32px;border-radius:10px;font-weight:bold;font-size:15px;display:inline-block;">${params.cta.label}</a>
         </td></tr>`
       : "";
 
@@ -101,13 +107,13 @@ export class EmailService {
         <table role="presentation" width="480" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;padding:40px;box-shadow:0 4px 12px rgba(124,58,237,0.08);">
           <tr>
             <td align="center" style="padding-bottom:24px;">
-              <h1 style="margin:0;color:#7c3aed;font-size:22px;">Nicole Pastry Arts</h1>
+              <h1 style="margin:0;color:${accent};font-size:22px;">${brand}</h1>
             </td>
           </tr>
           <tr><td style="color:#374151;font-size:15px;line-height:1.6;">${params.bodyHtml}</td></tr>
           ${button}
         </table>
-        <p style="color:#9ca3af;font-size:12px;margin-top:16px;">© Nicole Pastry Arts</p>
+        <p style="color:#9ca3af;font-size:12px;margin-top:16px;">© ${brand}</p>
       </td>
     </tr>
   </table>
@@ -116,7 +122,7 @@ export class EmailService {
 
     try {
       const { error } = await this.resend.emails.send({
-        from: FROM_ADDRESS,
+        from,
         to: recipients,
         subject: params.subject,
         html,
