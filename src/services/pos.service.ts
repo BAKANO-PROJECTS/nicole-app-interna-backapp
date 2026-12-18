@@ -1,3 +1,4 @@
+import { confirmPaidReserva } from "../utils/reserva-payment";
 import {registerWheel,paidCents} from "../utils/wheel-payment";
 import { models } from "../models";
 import { applyIslandSettle } from "../utils/island-settle";
@@ -229,6 +230,7 @@ export class POSService {
     const prior = paidCents(order);
     const result = applyIslandSettle(order, islandName, `Settled in ${islandName} (POS Bulk)`);
     if (result === "ALREADY_INVOICED") return order;
+    confirmPaidReserva(order, islandName);
     if (paidCents(order)>prior) registerWheel(order);
 
     await order.save();
