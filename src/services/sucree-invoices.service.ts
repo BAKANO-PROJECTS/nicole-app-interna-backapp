@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import { models } from "../models";
 import { APP_INVOICES_FILTER, isPosInvoice } from "../utils/pos-invoice";
 import { ContificoService } from "./contifico.service";
+import { collectionAmounts } from "./invoice-totals";
 import { sucreeProductId } from "./sucree-catalog.service";
 
 const svc = new ContificoService("sucree");
@@ -15,9 +16,17 @@ const eligible = {
   productionStage: { $ne: "VOID" }, "webOrder.discard.at": null,
 };
 
-export function readyForInvoice(order: any): boolean {
+// Solo el botón puede retomar un intento con rechazo confirmado. La marca
+// corresponde al intento exacto, nunca a un timeout posterior ni a toda la orden.
+export function canRetryRejectedInvoice(order: any): boolean {
+  return order.invoiceStatus === "ERROR" && !order.invoiceInfo && !!order.invoiceSubmissionAt &&
+    Number(order.invoiceRejectedAttemptAt) === Number(order.invoiceSubmissionAt);
+}
+
+export function readyForInvoice(order: any, manual = false): boolean {
   if (order.contificoSource !== "sucree" || !order.invoiceNeeded || order.invoiceInfo ||
-      order.invoiceSubmissionAt || ["ERROR", "PROCESSED"].includes(order.invoiceStatus) ||
+      ((order.invoiceSubmissionAt || order.invoiceStatus === "ERROR") && !(manual && canRetryRejectedInvoice(order))) ||
+      order.invoiceStatus === "PROCESSED" ||
       order.settledInIsland || isPosInvoice(order) || order.isGlobalCourtesy || order.voidedAt ||
       order.productionStage === "VOID" || order.webOrder?.discard?.at ||
       /^(VOID|CANCEL|ANUL|RETURN|DEVUEL)/i.test(order.status || "") ||
@@ -49,9 +58,16 @@ export function invoiceValidationError(order: any): string | undefined {
 }
 
 const review = "Verificar en Contífico antes de reintentar. La emisión no se pudo confirmar.";
-export async function issueSucreeInvoice(order: any, service = svc): Promise<{ok: boolean; error?: string}> {
-  if (!order.invoiceQueuedAt || !readyForInvoice(order)) return { ok: false, error: "Pedido no disponible para emitir." };
-  const snapshot = { ...eligible, _id: order._id, updatedAt: order.updatedAt };
+export async function issueSucreeInvoice(order: any, service = svc, manual = false): Promise<{ok: boolean; error?: string}> {
+  if (!order.invoiceQueuedAt || !readyForInvoice(order, manual)) return { ok: false, error: "Pedido no disponible para emitir." };
+  const retry = manual && canRetryRejectedInvoice(order);
+  const snapshot = {
+    ...eligible, _id: order._id, updatedAt: order.updatedAt,
+    ...(retry ? {
+      invoiceStatus: "ERROR", invoiceSubmissionAt: order.invoiceSubmissionAt,
+      invoiceRejectedAttemptAt: order.invoiceSubmissionAt,
+    } : {}),
+  };
   // El catálogo puede haber tardado demasiado en el checkout. Reintentar solo la lectura.
   if (order.webOrder?.externalId && order.products.some((p: any) => !p.contifico_id)) {
     const catalog = await service.getCachedProducts(2000, true);
@@ -66,14 +82,22 @@ export async function issueSucreeInvoice(order: any, service = svc): Promise<{ok
 
   // Un único emisor (botón, link o cron). Si la conexión se corta tras enviar el POST,
   // conservar la marca y solicitar conciliación. Nunca volver a crear a ciegas.
-  const at = new Date();
-  const claimed = await models.orders.findOneAndUpdate(snapshot,
-    { $set: { invoiceSubmissionAt: at, products: order.products } }, { new: true });
+  const at = new Date(Math.max(Date.now(), Number(order.invoiceSubmissionAt || 0) + 1));
+  const claimed = await models.orders.findOneAndUpdate(snapshot, {
+    $set: { invoiceSubmissionAt: at, invoiceStatus: "PENDING", products: order.products },
+    ...(retry ? { $push: { auditLog: { user: "Sistema", at, action: "Reintento manual tras rechazo confirmado de factura" } } } : {}),
+  }, { new: true });
   if (!claimed) return { ok: false, error: "Pedido actualizado o factura ya en proceso." };
   const lock = { _id: order._id, invoiceSubmissionAt: at, invoiceInfo: null };
   let doc;
   try {
     doc = await service.createInvoice(claimed);
+    if (!doc?.id && (doc?.beforeSubmit === true || doc?.balanceRejected === true)) {
+      await models.orders.updateOne(lock, { $set: {
+        invoiceStatus: "ERROR", invoiceError: doc.error, invoiceRejectedAttemptAt: at,
+      } });
+      return { ok: false, error: doc.error };
+    }
     if (!doc?.id || doc.error) throw new Error(review);
   } catch {
     await models.orders.updateOne(lock, { $set: { invoiceStatus: "ERROR", invoiceError: review } });
@@ -87,9 +111,10 @@ export async function issueSucreeInvoice(order: any, service = svc): Promise<{ok
 
   // El cobro y el envío al SRI nunca deben provocar una segunda factura.
   try {
-    if (cents(doc.total) !== cents(claimed.totalValue)) throw new Error("Total diferente");
-    for (const payment of claimed.payments) {
-      const { forma_cobro, monto, numero_comprobante, tipo_ping, numero_tarjeta } = payment;
+    const amounts = collectionAmounts(claimed, doc.total);
+    for (const [index, payment] of claimed.payments.entries()) {
+      const monto = amounts[index];
+      const { forma_cobro, numero_comprobante, tipo_ping, numero_tarjeta } = payment;
       const fecha = new Date(payment.fecha).toLocaleDateString("en-CA", { timeZone: "America/Guayaquil" });
       await service.registerCollection(doc.id, { forma_cobro, monto, numero_comprobante, tipo_ping, numero_tarjeta, fecha });
     }
