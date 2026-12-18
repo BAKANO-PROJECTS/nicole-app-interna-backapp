@@ -12,6 +12,7 @@ import { getECDateRange } from "../utils/date.utils";
 import { AuthRequest } from "../types/AuthRequest";
 import { Types } from "mongoose";
 import { applyWebPayment, queueWebInvoice } from "./web-order.controller";
+import { queueSucreeInvoice, issueSucreeInvoice } from "../services/sucree-invoices.service";
 import { applyClientLinkMode, clientLinkUrl, clientWhatsappMessage } from "../services/client-link.service";
 import { normalizeEcPhone, phoneSearchRegex } from "../utils/phone.utils";
 import { assertDeliverySlotAvailable, deliverySlotsFor, ymdOf } from "../services/delivery-capacity.service";
@@ -223,11 +224,10 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
       };
     }
 
-    // Banco de destino de las transferencias: siempre el mismo. Se fija aquí
-    // para que el pedido quede guardado con la cuenta real, y no en blanco
-    // como quedaba cuando el vendedor no escribía nada.
+    // Banco de destino de Nicole. Sucrée lo resuelve en su propio catálogo.
     if (orderData.paymentDetails?.forma_cobro === 'TRA') {
-      orderData.paymentDetails.cuenta_bancaria_id = CONTIFICO_CUENTA_BANCARIA_TRA;
+      if (orderData.contificoSource === "sucree") delete orderData.paymentDetails.cuenta_bancaria_id;
+      else orderData.paymentDetails.cuenta_bancaria_id = CONTIFICO_CUENTA_BANCARIA_TRA;
     }
 
     // Initialize payments array if paymentDetails is present
@@ -293,7 +293,11 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
     }
 
     // 2. Save Order to Database
+    delete orderData.invoiceQueuedAt;
+    delete orderData.invoiceSubmissionAt;
+    delete orderData.invoiceNextSriCheck;
     const newOrder = new models.orders(orderData);
+    queueSucreeInvoice(newOrder);
     registerWheel(newOrder, wheelEmail);
     await newOrder.save();
 
@@ -597,6 +601,7 @@ export async function processPendingInvoices(req: AuthRequest, res: Response, ne
     const totalPending = await models.orders.countDocuments({
       invoiceNeeded: true,
       invoiceStatus: { $in: ["PENDING", "ERROR"] },
+      invoiceQueuedAt: null,
       // Hoy para hoy desde el punto de venta: la factura la emite la caja.
       ...APP_INVOICES_FILTER,
       // Pedidos web anulados no se facturan (los manuales siguen igual).
@@ -612,6 +617,7 @@ export async function processPendingInvoices(req: AuthRequest, res: Response, ne
     const pendingOrders = await models.orders.find({
       invoiceNeeded: true,
       invoiceStatus: { $in: ["PENDING", "ERROR"] },
+      invoiceQueuedAt: null,
       // Hoy para hoy desde el punto de venta: la factura la emite la caja.
       ...APP_INVOICES_FILTER,
       // Pedidos web anulados no se facturan (los manuales siguen igual).
@@ -697,6 +703,7 @@ export async function processPendingInvoices(req: AuthRequest, res: Response, ne
     const remaining = await models.orders.countDocuments({
       invoiceNeeded: true,
       invoiceStatus: { $in: ["PENDING", "ERROR"] },
+      invoiceQueuedAt: null,
       // Hoy para hoy desde el punto de venta: la factura la emite la caja.
       ...APP_INVOICES_FILTER,
       // Pedidos web anulados no se facturan (los manuales siguen igual).
@@ -749,6 +756,11 @@ export async function updateInvoiceData(req: AuthRequest, res: Response, next: N
       res.status(HttpStatusCode.BadRequest).send({
         message: "No se pueden editar los datos de facturación: la factura ya fue autorizada por el SRI."
       });
+      return;
+    }
+
+    if (order.invoiceSubmissionAt) {
+      res.status(409).send({ message: "La emisión ya empezó. Verifica el documento en Contífico." });
       return;
     }
 
@@ -1113,7 +1125,7 @@ export async function confirmWebTransfer(req: AuthRequest, res: Response, next: 
     }
 
     if (!invoiceNow || order.invoiceStatus === "PROCESSED") {
-      res.status(HttpStatusCode.Ok).send({ message: "Pago confirmado. La factura queda en cola para esta noche.", invoiced: order.invoiceStatus === "PROCESSED", order });
+      res.status(HttpStatusCode.Ok).send({ message: "Pago confirmado. Se actualizó el estado de facturación.", invoiced: order.invoiceStatus === "PROCESSED", order });
       return;
     }
 
@@ -1248,11 +1260,10 @@ export async function registerCollection(req: AuthRequest, res: Response, next: 
       return;
     }
 
-    // 3. Banco de destino: las transferencias siempre entran a la misma cuenta.
-    // El vendedor ya no elige banco, así que se fija aquí y queda registrado
-    // igual en el pedido y en Contífico.
+    // Sucrée resuelve Banco Internacional al registrar el cobro en su cuenta.
     if (collectionData.forma_cobro === 'TRA') {
-      collectionData.cuenta_bancaria_id = CONTIFICO_CUENTA_BANCARIA_TRA;
+      if (order.contificoSource === "sucree") delete collectionData.cuenta_bancaria_id;
+      else collectionData.cuenta_bancaria_id = CONTIFICO_CUENTA_BANCARIA_TRA;
     }
 
     // Update Legacy Field (Last Payment)
@@ -1301,6 +1312,7 @@ export async function registerCollection(req: AuthRequest, res: Response, next: 
     }
 
     if(newAmount>0) registerWheel(order, wheelEmail);
+    queueSucreeInvoice(order);
     await order.save();
 
     // 4. Check Invoice Existence
@@ -1398,6 +1410,17 @@ export async function generateInvoice(req: AuthRequest, res: Response, next: Nex
       order.invoiceNeeded = true;
     }
 
+
+    // El botón y el cron deben competir por la misma reserva atómica.
+    if (order.invoiceQueuedAt && order.contificoSource === "sucree") {
+      const result = await issueSucreeInvoice(order);
+      if (!result.ok) {
+        res.status(409).send({ message: result.error });
+        return;
+      }
+      res.status(200).send({ message: "Factura emitida.", order: await models.orders.findById(id) });
+      return;
+    }
 
     // Create Invoice — use the Contifico account that matches the order's products.
     // If Contifico rejects with "no pertenece a la empresa", the stored source is wrong
@@ -2198,6 +2221,7 @@ export async function generateMissingInvoices(req: AuthRequest, res: Response, n
     const orders = await models.orders.find({
       invoiceNeeded: true,
       invoiceStatus: { $in: [null, undefined, "PENDING"] },
+      invoiceQueuedAt: null,
       "invoiceInfo": { $in: [null, undefined] },
       voidedAt: null,
       // Pedidos web que el equipo aún no revisa: se facturan a mano al gestionarlos.
