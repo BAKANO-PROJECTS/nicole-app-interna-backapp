@@ -12,7 +12,7 @@ import {
   isExcludedSequential,
 } from "../config/contifico-emision.config";
 import { CONTIFICO_CUENTA_BANCARIA_TRA } from "../config/contifico-cobro.config";
-import { isPrecioIvaIncluido, lineDiscountPercent } from "../config/precio-final.config";
+import { invoiceTotals } from "./invoice-totals";
 import CustomError from "../errors/customError.error";
 
 // ── Catálogo y categorías de Contífico, compartidos por cuenta ──────────────
@@ -227,82 +227,7 @@ export class ContificoService {
     // Fuera del try: el catch de abajo convierte todo en { error } y esto debe llegar como 400.
     assertWebOrderProductsLinked(orderData);
     try {
-      // 1. Calculate Per-Item Values and Totals
-      let subtotal_0 = 0;
-      let subtotal_15 = 0; // Using subtotal_12 variable name for legacy compatibility if needed, map to subtotal_12 in payload
-      let total_iva = 0;
-      let total_final = 0;
-
-      const detalles = orderData.products.map((p: any) => {
-        const cantidad = Number(p.quantity);
-        const precio = Number(p.price);
-        // const totalLine = cantidad * precio; // This line will be moved/recalculated later
-
-        // Todo se factura con IVA 15%: mandar 0% hace que Contífico rechace la
-        // línea (error 1098).
-        const porcentaje_iva = 15;
-
-        // Delivery y la Torta Personalizada se cotizan con el IVA ya dentro: el
-        // precio tecleado es lo que paga el cliente, así que la base se calcula
-        // hacia atrás y el total de la línea vuelve a dar ese mismo valor.
-        const ivaIncluido = isPrecioIvaIncluido(p);
-        const calcPrice = ivaIncluido ? precio / 1.15 : precio;
-
-        // Cortesía = 100%; el descuento global no toca la línea de delivery.
-        const discountPercentage = lineDiscountPercent(p, orderData);
-
-        // Total Line = Qty * Price * (1 - Discount/100)
-        // If 100% discount, totalLine becomes 0, so it doesn't add to the invoice totals
-        const totalLine = cantidad * calcPrice * ((100 - discountPercentage) / 100);
-
-        let base_cero = 0;
-        let base_gravable = 0;
-        let base_no_gravable = 0;
-
-        if (porcentaje_iva > 0) {
-          base_gravable = Number(totalLine.toFixed(2)); // Round Base to 2 decimals
-          subtotal_15 += base_gravable;
-          // NOTE: Do NOT accumulate per-line rounded IVA here.
-          // total_iva is computed once from subtotal_15 after the loop
-          // to avoid 1-cent rounding discrepancies with Contifico's validation.
-        } else {
-          base_cero = Number(totalLine.toFixed(2)); // Round Base 0 to 2 decimals
-          subtotal_0 += base_cero;
-        }
-
-        return {
-          producto_id: p.contifico_id || "9pgenB6GQcVWoeNQ", // Fallback to test product if missing, but should be mapped
-          cantidad: cantidad,
-          // For Contifico, if we want to force the price, we just send it.
-          // However, verify if 'pvp_manual' is needed or if sending 'precio' is enough.
-          // Documentation says 'precio' is the unit price.
-          precio: Number(calcPrice.toFixed(4)), // High precision for unit price
-          descripcion: p.name,
-          porcentaje_iva: porcentaje_iva,
-          base_cero: base_cero,
-          base_gravable: base_gravable,
-          base_no_gravable: base_no_gravable,
-          descuento: discountPercentage
-        };
-      });
-
-      // Compute total_iva ONCE from the total taxable base (not sum of per-line rounded IVAs).
-      // This ensures our `iva` field matches what Contifico recomputes from line bases,
-      // preventing the "saldos de debe y haber no cuadran" 1-cent error.
-      total_iva = Number((subtotal_15 * 0.15).toFixed(2));
-      total_final = subtotal_0 + subtotal_15 + total_iva;
-
-      // Los precios finales de la tienda ya incluyen IVA. Conciliar el centavo
-      // de redondeo contra el cobro, sin cambiar el precio ni la base de la línea.
-      if (orderData.invoiceQueuedAt && this.source === "sucree") {
-        const paid = Math.round(orderData.totalValue * 100);
-        const delta = paid - Math.round(total_final * 100);
-        if (!Number.isFinite(delta) || Math.abs(delta) > 1) {
-          return { error: "El detalle no cuadra con el importe pagado." };
-        }
-        total_iva = (paid - Math.round(subtotal_15 * 100)) / 100;
-        total_final = paid / 100;
-      }
+      const amounts = invoiceTotals(orderData);
 
       // 2. Prepare Payload
       // Número de documento de la serie principal (001-001 = Matriz / CDP).
@@ -378,20 +303,8 @@ export class ContificoService {
         electronico: true,
         autorizacion: "",
         cliente: clientePayload,
-        detalles: detalles.map((d: any) => ({
-          ...d,
-          porcentaje_descuento: d.descuento,
-          descuento: undefined
-        })),
-        subtotal_0: Number(subtotal_0.toFixed(2)),
-        // Contifico usa `subtotal_12` como campo de base gravable para IVA (sin importar si la tasa es 12% o 15%).
-        // La tasa real se determina por `porcentaje_iva` en cada detalle.
-        // `subtotal_15` es ignorado por la API → enviarlo como 0 evita confusión.
-        subtotal_12: Number(subtotal_15.toFixed(2)),
-        subtotal_15: 0,
-        iva: Number(total_iva.toFixed(2)),
+        ...amounts,
         ice: 0,
-        total: Number(total_final.toFixed(2)),
         servicio: 0,
         propina: 0,
         metodo_pago: "TRA",
@@ -408,9 +321,17 @@ export class ContificoService {
         },
       });
 
+      if (response.data?.id && Math.round(orderData.totalValue * 100) - Math.round(amounts.total * 100) === 1) {
+        return { ...response.data, roundingDifferenceCents: 1 };
+      }
       return response.data;
     } catch (error: any) {
+      if (error instanceof CustomError) return { error: error.message, beforeSubmit: true };
       const apiError = error.response?.data || error.message;
+      if (/los saldos de debe y haber.*no cuadran/i.test(String(apiError?.mensaje ?? "")) &&
+          error.response?.status >= 400 && error.response.status < 500 && !apiError?.id) {
+        return { error: "Contífico rechazó el asiento por descuadre de importes.", balanceRejected: true };
+      }
       console.error("❌ Error creating invoice in Contífico:", apiError);
 
       // Si Contífico rechazó el número de documento (secuencial repetido o fuera
@@ -1036,40 +957,7 @@ export class ContificoService {
   async repairDocument(documentId: string, orderData: any) {
     assertWebOrderProductsLinked(orderData);
     try {
-      // Recalcular totales correctos (igual que createInvoice)
-      let subtotal_0 = 0;
-      let subtotal_12_val = 0;
-
-      const detalles = orderData.products.map((p: any) => {
-        const cantidad = Number(p.quantity);
-        const precio = Number(p.price);
-        const ivaIncluido = isPrecioIvaIncluido(p);
-        const porcentaje_iva = 15; // Siempre 15% (Ecuador 2024+)
-
-        let calcPrice = precio;
-        if (ivaIncluido) calcPrice = precio / 1.15;
-
-        const discountPercentage = lineDiscountPercent(p, orderData);
-
-        const totalLine = cantidad * calcPrice * ((100 - discountPercentage) / 100);
-        const base_gravable = Number(totalLine.toFixed(2));
-        subtotal_12_val += base_gravable;
-
-        return {
-          producto_id: p.contifico_id || "9pgenB6GQcVWoeNQ",
-          cantidad,
-          precio: Number(calcPrice.toFixed(4)),
-          descripcion: p.name,
-          porcentaje_iva,
-          base_cero: 0,
-          base_gravable,
-          base_no_gravable: 0,
-          porcentaje_descuento: discountPercentage,
-        };
-      });
-
-      const iva = Number((subtotal_12_val * 0.15).toFixed(2));
-      const total = Number((subtotal_0 + subtotal_12_val + iva).toFixed(2));
+      const amounts = invoiceTotals(orderData);
 
       const POS_ID = await this.resolvePosId();
       // El documento reparado debe conservar el mismo vendedor, o se pierde la comisión.
@@ -1100,13 +988,8 @@ export class ContificoService {
           tipo,
           telefonos: orderData.invoiceData?.phone || orderData.customerPhone,
         },
-        detalles,
-        subtotal_0: Number(subtotal_0.toFixed(2)),
-        subtotal_12: Number(subtotal_12_val.toFixed(2)),
-        subtotal_15: 0,
-        iva,
+        ...amounts,
         ice: 0,
-        total,
         servicio: 0,
         propina: 0,
         metodo_pago: "TRA",
@@ -1117,8 +1000,12 @@ export class ContificoService {
         headers: { Authorization: this.apiKey, "Content-Type": "application/json" },
       });
 
+      if (response.data?.id && Math.round(orderData.totalValue * 100) - Math.round(amounts.total * 100) === 1) {
+        return { ...response.data, roundingDifferenceCents: 1 };
+      }
       return response.data;
     } catch (error: any) {
+      if (error instanceof CustomError) throw error;
       console.error("❌ Error repairing document in Contífico:", error.response?.data || error.message);
       throw new Error(error.response?.data?.mensaje || "Failed to repair document in Contífico");
     }
