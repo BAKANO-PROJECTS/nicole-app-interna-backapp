@@ -8,6 +8,7 @@ import { isPrecioIvaIncluido, CONTIFICO_DELIVERY_ID } from "../config/precio-fin
 import { CONTIFICO_CUENTA_BANCARIA_TRA } from "../config/contifico-cobro.config";
 import { normalizeString } from "../utils/string.utils";
 import { deliverySlotsFor } from "../services/delivery-capacity.service";
+import { confirmPaidReserva, reservaCovered, RESERVA_LABEL, RESERVA_NOTE } from "../utils/reserva-payment";
 import { isDiscarded, restoreFromDiscard } from "../utils/reserva";
 import { stockFor } from "../services/collaboration.service";
 import { whatsappSalesByProduct } from "../services/whatsapp-sales.service";
@@ -56,10 +57,9 @@ const PROOF_RECEIVED = "Comprobante de transferencia recibido";
 
 /** Reserva (link de Navidad del CRM): el cliente no pagó; ventas lo contacta, confirma y cobra. */
 const RESERVA = "Reserva";
-const RESERVA_NOTE = "RESERVA SIN PAGO: falta cobrar. Contactar al cliente para confirmar los datos del pedido y el pago.";
 
 function paymentMethodLabel(method: string, status: WebPaymentStatus): string {
-  if (method === RESERVA) return "Reserva (falta el pago · contactar al cliente)";
+  if (method === RESERVA) return RESERVA_LABEL;
   if (method === "Payphone") return "Payphone (pagado)";
   return status === "PAID" ? "Transferencia (verificada)" : "Transferencia (por verificar)";
 }
@@ -577,7 +577,7 @@ export async function updateWebOrderPayment(req: Request, res: Response, next: N
       }
     }
 
-    if (hasStatus) {
+    if (hasStatus && !(paymentStatus === "PENDING_VERIFICATION" && reservaCovered(order))) {
       const previousStatus = order.webOrder.paymentStatus;
       order.webOrder.paymentStatus = paymentStatus;
       const reference = optionalString(paymentReference);
@@ -601,6 +601,7 @@ export async function updateWebOrderPayment(req: Request, res: Response, next: N
         queueWebInvoice(order);
       }
     }
+    confirmPaidReserva(order, WEB_ORDER_CHANNEL, now);
     order.markModified("webOrder");
     await order.save();
 
@@ -689,6 +690,7 @@ export async function getWebOrderStatuses(req: Request, res: Response, next: Nex
           _id: 0,
           "webOrder.externalId": 1,
           "webOrder.paymentStatus": 1,
+          "webOrder.paymentMethod": 1,
           "webOrder.paymentProofUrl": 1,
           "webOrder.proofRejected": 1,
           "webOrder.discard.at": 1,
@@ -730,7 +732,9 @@ export async function getWebOrderStatuses(req: Request, res: Response, next: Nex
       totalValue: Number(o.totalValue) || 0,
       paidAmount: Math.round(
         (o.payments || [])
-          .filter((p: any) => (p?.status || "PAID") === "PAID")
+          .filter((p: any) => o.webOrder?.paymentMethod === RESERVA
+            ? p?.status === "PAID" && p.forma_cobro !== "CR"
+            : (p?.status || "PAID") === "PAID")
           .reduce((sum: number, p: any) => sum + (Number(p?.monto) || 0), 0) * 100,
       ) / 100,
       updatedAt: toIsoOrUndefined(o.updatedAt),
