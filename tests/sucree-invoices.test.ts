@@ -68,7 +68,7 @@ test("botón y cron simultáneos solo emiten una vez. El cobro fallido no reabre
   assert.equal(changes.at(-1).invoiceStatus, "ERROR");
 });
 
-test("importe exacto pagado por los cuatro cakes y banco exclusivo de Sucrée, sin red", async t => {
+test("redondeo de cuatro cakes con IVA verificable y banco exclusivo de Sucrée, sin red", async t => {
   const service: any = new ContificoService("sucree");
   service.nextInvoiceNumber = async () => "prueba";
   service.resolvePosId = async () => "pos";
@@ -77,9 +77,12 @@ test("importe exacto pagado por los cuatro cakes y banco exclusivo de Sucrée, s
   const bodies: any[] = [];
   t.mock.method(axios, "post", async (_url: string, body: any) => { bodies.push(body); return { data: { id: "test" } }; });
   const o = sale();
-  await service.createInvoice(o);
-  assert.equal(bodies[0].total, 22.12);
-  assert.equal(Math.round((bodies[0].subtotal_12 + bodies[0].iva) * 100), 2212);
+  const result = await service.createInvoice(o);
+  assert.equal(result.roundingDifferenceCents, 1);
+  assert.equal(o.totalValue, 22.12);
+  assert.equal(bodies[0].total, 22.11);
+  assert.equal(bodies[0].iva, 2.88);
+  assert.equal(Math.round((bodies[0].subtotal_12 + bodies[0].iva) * 100), 2211);
   assert.equal((await service.createInvoice({ ...o, totalValue: 24 })).error != null, true);
   assert.equal(bodies.length, 1);
   await service.registerCollection("test", { forma_cobro: "TRA", caja_id: "prueba", cuenta_bancaria_id: "nicole" });
@@ -120,4 +123,45 @@ test("el cron deniega acceso si falta el secreto o el bearer", async () => {
     if (original === undefined) delete process.env.CRON_SECRET;
     else process.env.CRON_SECRET = original;
   }
+});
+
+test("solo el botón reintenta el rechazo comprobado y una reserva nueva bloquea el segundo clic", async t => {
+  const attempt = new Date(Date.now() - 5000);
+  const o = { ...sale(), invoiceStatus: "ERROR", invoiceSubmissionAt: attempt };
+  assert.equal(readyForInvoice(o, true), false);
+  o.invoiceRejectedAttemptAt = attempt;
+  assert.equal(readyForInvoice(o), false);
+  assert.equal(readyForInvoice(o, true), true);
+  assert.equal(readyForInvoice({ ...o, invoiceInfo: { id: "doc" } }, true), false);
+  assert.equal(readyForInvoice({ ...o, invoiceSubmissionAt: new Date() }, true), false);
+  let current = attempt;
+  t.mock.method(models.orders, "findOneAndUpdate", async (match: any, update: any) => {
+    assert.equal(match.invoiceStatus, "ERROR");
+    assert.equal(match.invoiceRejectedAttemptAt, attempt);
+    if (match.invoiceSubmissionAt !== current) return null;
+    current = update.$set.invoiceSubmissionAt;
+    return o;
+  });
+  t.mock.method(models.orders, "updateOne", async () => ({ modifiedCount: 1 }));
+  const charges: number[] = [];
+  const api: any = {
+    createInvoice: async () => ({ id: "doc", total: 22.11 }),
+    registerCollection: async (_id: string, p: any) => charges.push(p.monto),
+  };
+  await Promise.all([issueSucreeInvoice(o, api, true), issueSucreeInvoice(o, api, true)]);
+  assert.deepEqual(charges, [22.11]);
+  assert.equal(o.payments[0].monto, 22.12);
+});
+
+test("un timeout no se considera un rechazo de saldo ni habilita otra emisión", async t => {
+  const o = sale();
+  const changes: any[] = [];
+  t.mock.method(models.orders, "findOneAndUpdate", async () => o);
+  t.mock.method(models.orders, "updateOne", async (_q: any, change: any) => changes.push(change.$set));
+  const api: any = { createInvoice: async () => { throw new Error("timeout"); } };
+  await issueSucreeInvoice(o, api);
+  assert.equal(changes[0].invoiceRejectedAttemptAt, undefined);
+  api.createInvoice = async () => ({ balanceRejected: true, error: "descuadre" });
+  await issueSucreeInvoice(o, api);
+  assert.ok(changes[1].invoiceRejectedAttemptAt instanceof Date);
 });
