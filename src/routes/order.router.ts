@@ -1,3 +1,4 @@
+import { sucreeInvoiceCron } from "../services/sucree-invoices.service";
 import express from "express";
 import * as OrderController from "../controllers/order.controller";
 import { setDeliveryManaged } from "../controllers/delivery-managed.controller";
@@ -6,6 +7,8 @@ import * as ReservaController from "../controllers/reserva.controller";
 import { authMiddleware } from "../middlewares/auth.middleware";
 
 const router = express.Router();
+
+router.get("/sucree-invoices/cron", sucreeInvoiceCron);
 
 // POST /api/orders
 router.post("/", authMiddleware as any, OrderController.createOrder);
