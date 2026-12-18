@@ -1,3 +1,4 @@
+import { confirmPaidReserva } from "../utils/reserva-payment";
 import {registerWheel,paidCents} from "../utils/wheel-payment";
 import { Request, Response, NextFunction } from "express";
 import { alreadyInvoicedMessage, applyIslandSettle, isAppInvoiced } from "../utils/island-settle";
@@ -896,6 +897,10 @@ export async function updateOrder(req: AuthRequest, res: Response, next: NextFun
       }
     }
 
+    if (updateData.payments && !keepWebPayments) {
+      confirmPaidReserva(order, currentUser?.name || currentUser?.email || "Ventas");
+    }
+
     // Audit for update
     if (currentUser) {
       order.updatedBy = currentUser.name || currentUser.email;
@@ -1234,10 +1239,19 @@ export async function registerCollection(req: AuthRequest, res: Response, next: 
       return;
     }
 
-    // 2. Validate Payment Overflows
-    // 2. Validate Payment Overflows
-    const currentPaid = (order.payments || []).reduce((sum, p) => sum + (p.monto || 0), 0);
+    // En reservas el crédito y los intentos pendientes o fallidos no cubren el saldo.
+    const reserva = isReservaOrder(order);
+    const currentPaid = reserva ? paidCents(order) / 100 :
+      (order.payments || []).reduce((sum, p) => sum + (p.monto || 0), 0);
     const newAmount = Number(collectionData.monto);
+    if (reserva && (!Number.isFinite(newAmount) || Math.round(newAmount * 100) <= 0)) {
+      res.status(HttpStatusCode.BadRequest).send({ message: "El cobro debe ser un importe positivo." });
+      return;
+    }
+    if (reserva && (order.productionStage === "VOID" || order.voidedAt || order.webOrder?.paymentStatus === "PAID")) {
+      res.status(HttpStatusCode.Conflict).send({ message: "La reserva ya está pagada o anulada. Actualiza el pedido." });
+      return;
+    }
 
     // SELF-HEALING: If totalValue is 0 (legacy/bug), recalculate from products
     let effectiveTotal = order.totalValue;
@@ -1283,7 +1297,7 @@ export async function registerCollection(req: AuthRequest, res: Response, next: 
     });
 
     // Pedido de la tienda: si ya quedó cubierto, la tienda lo ve pagado (GET /web-orders/status).
-    if (order.webOrder?.externalId) {
+    if (order.webOrder?.externalId && !reserva) {
       const paidTotal = order.payments
         .filter((p: any) => p.status === 'PAID')
         .reduce((sum: number, p: any) => sum + (Number(p.monto) || 0), 0);
@@ -1312,6 +1326,7 @@ export async function registerCollection(req: AuthRequest, res: Response, next: 
       order.paymentMethod = methodMap[collectionData.forma_cobro] || order.paymentMethod;
     }
 
+    confirmPaidReserva(order, req.user?.name || req.user?.email || "Ventas");
     if(newAmount>0) registerWheel(order, wheelEmail);
     queueSucreeInvoice(order);
     await order.save();
@@ -2342,6 +2357,7 @@ export async function settleOrderInIsland(req: AuthRequest, res: Response) {
     }
     const prior = paidCents(order);
     applyIslandSettle(order, islandName, `Settled in ${islandName}`);
+    confirmPaidReserva(order, req.user?.name || req.user?.email || islandName);
     if (paidCents(order)>prior) registerWheel(order, req.body.wheelEmail);
 
     await order.save();
