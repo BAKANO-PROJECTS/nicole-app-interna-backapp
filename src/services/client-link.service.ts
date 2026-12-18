@@ -37,7 +37,6 @@ const HOUR_MS = 3600 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const CONSUMIDOR_FINAL_RUC = "9999999999999";
 
-const TIENDA_PUBLIC_URL = () => (process.env.TIENDA_PUBLIC_URL || "https://nicole.com.ec").replace(/\/+$/, "");
 const FRONTEND_URL = () => (process.env.FRONTEND_URL || "https://app.nicole.com.ec").replace(/\/+$/, "");
 
 // Perezoso: Resend lanza al construirse sin RESEND_API_KEY.
@@ -61,8 +60,16 @@ export function newClientLinkToken(): string {
   return randomBytes(16).toString("hex");
 }
 
-export function clientLinkUrl(token: string): string {
-  return `${TIENDA_PUBLIC_URL()}/pedido/${token}`;
+type LinkSource = "nicole" | "sucree";
+
+function storeName(source?: LinkSource) {
+  return source === "sucree" ? "Sucrée" : "Nicole Pastry Arts";
+}
+
+// La marca viene del pedido guardado. Los pedidos anteriores a contificoSource son de Nicole.
+export function clientLinkUrl(token: string, source: LinkSource | undefined): string {
+  const store = source === "sucree" ? "https://sucree.com.ec" : process.env.TIENDA_PUBLIC_URL || "https://nicole.com.ec";
+  return `${store.replace(/\/+$/, "")}/pedido/${token}`;
 }
 
 function orderUrl(orderId: unknown): string {
@@ -104,6 +111,14 @@ export interface ClientLinkInput {
  * datos; lanza CustomError 400 si algo no cuadra.
  */
 export function applyClientLinkMode(orderData: any, advisor: any): void {
+  if (!Array.isArray(orderData.products) || orderData.products.some((item: any) => !item)) {
+    throw new CustomError("Revisa los productos de la venta con enlace.", 400);
+  }
+  const sources = new Set(orderData.products.map((product: any) => product.source ?? "nicole"));
+  if (sources.size !== 1 || (!sources.has("nicole") && !sources.has("sucree"))) {
+    throw new CustomError("Elige productos de una sola marca por enlace, incluido el envío.", 400);
+  }
+
   const input: ClientLinkInput = orderData.clientLink || {};
   const plannedType = input.plannedType === "retiro" || input.plannedType === "pickup" ? "retiro" : input.plannedType === "delivery" ? "delivery" : null;
   if (!plannedType) throw new CustomError("Elige si el pedido es entrega a domicilio o retiro en isla.", 400);
@@ -156,8 +171,7 @@ export function applyClientLinkMode(orderData: any, advisor: any): void {
   orderData.skipProduction = false;
 }
 
-/** Horario de entrega del link, igual que `LINK_SAME_DAY_LEAD_HOURS` de la tienda. */
-const SCHEDULE_TEXT = "Entregamos de 11h00 a 19h00, también hoy mismo si faltan al menos 2 horas.";
+const SCHEDULE_TEXT = "Consulta los horarios disponibles en el enlace.";
 
 export function clientWhatsappMessage(order: any): string {
   const link = order.clientLink;
@@ -167,15 +181,15 @@ export function clientWhatsappMessage(order: any): string {
     .join("\n");
   const what = link.plannedType === "delivery" ? "la dirección de entrega (con el pin en el mapa)" : "la tienda donde lo retiras";
   return [
-    `¡Hola${firstName(link.buyer?.name) ? ` ${firstName(link.buyer?.name)}` : ""}! Gracias por tu compra en Nicole Pastry Arts 💜`,
+    `¡Hola${firstName(link.buyer?.name) ? ` ${firstName(link.buyer?.name)}` : ""}! Gracias por tu compra en ${storeName(order.contificoSource)}.`,
     "",
-    `Recibimos tu pago de ${money(order.totalValue)}:`,
+    `Total de tu pedido: ${money(order.totalValue)}`,
     items,
     "",
     `Ahora completa en este link ${what}, la fecha y hora, y tus datos si necesitas factura:`,
-    clientLinkUrl(link.token),
+    clientLinkUrl(link.token, order.contificoSource),
     "",
-    `${SCHEDULE_TEXT} El link vence en 7 días.`,
+    `${SCHEDULE_TEXT} El enlace vence en ${CLIENT_LINK_TTL_DAYS} días.`,
   ].join("\n");
 }
 
@@ -271,7 +285,7 @@ export async function completeClientLink(token: string, body: any) {
     );
   }
 
-  // Fecha y hora: la tienda valida la regla (hoy se puede con 2 h de anticipación); aquí solo que no sea pasada.
+  // La tienda valida sus horarios y la anticipación de la marca. Aquí se rechazan fechas pasadas.
   const date = str(body.date, 10);
   const time = str(body.time, 5);
   if (!isValidYmd(date)) throw new CustomError("Elige una fecha de entrega válida.", 400);
@@ -443,14 +457,15 @@ async function sendClientConfirmation(order: any, opts: { when: string; invoice:
     : `<strong>Retiro en:</strong> ${escapeHtml(order.branch)}`;
   await emailService.sendBranded({
     to,
-    subject: "Tu pedido quedó agendado — Nicole Pastry",
+    brand: storeName(order.contificoSource),
+    subject: `Tu pedido quedó agendado — ${storeName(order.contificoSource)}`,
     bodyHtml: `<p>Hola ${escapeHtml(firstName(order.customerName))},</p>
       <p>¡Listo! Tu pedido quedó agendado. Esto es lo que nos indicaste:</p>
       <p><strong>Fecha y hora:</strong> ${escapeHtml(opts.when.replace(":", "h"))}<br>${place}<br>
       <strong>Recibe:</strong> ${escapeHtml(order.customerName)} · ${escapeHtml(order.customerPhone)}</p>
       <ul style="padding-left:18px;margin:12px 0;">${items}</ul>
-      <p><strong>Total pagado:</strong> ${money(order.totalValue)}</p>
-      <p>Puedes revisar tu pedido cuando quieras en <a href="${clientLinkUrl(link.token)}">este link</a>.</p>
+      <p><strong>Total del pedido:</strong> ${money(order.totalValue)}</p>
+      <p>Puedes revisar tu pedido cuando quieras en <a href="${clientLinkUrl(link.token, order.contificoSource)}">este link</a>.</p>
       <p>${opts.invoice ? "Te enviaremos la factura a este correo cuando el SRI la autorice." : "Si necesitas un cambio, escríbele a tu asesor."}</p>`,
   });
 }
@@ -535,7 +550,8 @@ export async function notifyAdvisor(
       const emails = recipients.map((u) => u.email).filter((e): e is string => !!e);
       await emailService.sendBranded({
         to: emails,
-        subject: `${params.title} — Nicole Pastry`,
+        brand: storeName(order.contificoSource),
+        subject: `${params.title} — ${storeName(order.contificoSource)}`,
         bodyHtml: `<p><strong>${escapeHtml(params.title)}</strong></p><p>${escapeHtml(params.message)}</p>`,
         cta: { label: "Ver pedido", url: orderUrl(order._id) },
       });
@@ -570,13 +586,14 @@ export async function runClientLinkCron() {
       if (link.customerEmail) {
         const sent = await emailService.sendBranded({
           to: link.customerEmail,
-          subject: "Completa los datos de tu pedido — Nicole Pastry",
-          bodyHtml: `<p>Hola ${escapeHtml(firstName(link.buyer?.name))},</p>
-            <p>Ya recibimos tu pago de <strong>${money(order.totalValue)}</strong>. Solo falta que nos digas ${
+          brand: storeName(order.contificoSource),
+          subject: `Completa los datos de tu pedido — ${storeName(order.contificoSource)}`,
+          bodyHtml: `<p>¡Hola${firstName(link.buyer?.name) ? ` ${escapeHtml(firstName(link.buyer.name))}` : ""}!</p>
+            <p>Registramos tu pedido por <strong>${money(order.totalValue)}</strong>. Solo falta que nos digas ${
               link.plannedType === "delivery" ? "dónde entregamos tu pedido" : "en qué tienda lo retiras"
             } y la fecha.</p>
             <p>${SCHEDULE_TEXT} El link vence el ${new Date(link.expiresAt).toLocaleDateString("es-EC", { timeZone: "America/Guayaquil" })}.</p>`,
-          cta: { label: "Completar mi pedido", url: clientLinkUrl(link.token) },
+          cta: { label: "Completar mi pedido", url: clientLinkUrl(link.token, order.contificoSource) },
         });
         if (sent) {
           link.clientRemindedAt = new Date();
@@ -653,9 +670,10 @@ export async function runClientLinkCron() {
       const pdf = await axios.get(doc.url_ride, { responseType: "arraybuffer", timeout: 20_000 });
       const sent = await emailService.sendBranded({
         to,
-        subject: `Tu factura ${doc.documento || ""} — Nicole Pastry`.replace("  ", " "),
+        brand: storeName(order.contificoSource),
+        subject: `Tu factura ${doc.documento || ""} — ${storeName(order.contificoSource)}`.replace("  ", " "),
         bodyHtml: `<p>Hola ${escapeHtml(firstName(order.invoiceData?.businessName || link.buyer?.name))},</p>
-          <p>Adjuntamos tu factura electrónica por <strong>${money(order.totalValue)}</strong>. ¡Gracias por elegir Nicole Pastry!</p>`,
+          <p>Adjuntamos tu factura electrónica por <strong>${money(order.totalValue)}</strong>. ¡Gracias por elegir ${storeName(order.contificoSource)}!</p>`,
         attachments: [{ filename: `factura-${doc.documento || order._id}.pdf`, content: Buffer.from(pdf.data) }],
       });
       if (sent) {
