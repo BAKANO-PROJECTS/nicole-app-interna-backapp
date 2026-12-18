@@ -167,6 +167,7 @@ export interface IOrder extends Document {
   invoiceSentToSriAt?: Date;
   invoiceQueuedAt?: Date;
   invoiceSubmissionAt?: Date;
+  invoiceRejectedAttemptAt?: Date;
   invoiceNextSriCheck?: Date;
   invoiceCollectionError?: string;
   contificoSource?: 'nicole' | 'sucree';
@@ -335,6 +336,7 @@ const OrderSchema = new Schema<IOrder>(
     invoiceSentToSriAt: { type: Date, default: undefined },
     invoiceQueuedAt: Date,
     invoiceSubmissionAt: Date,
+    invoiceRejectedAttemptAt: Date,
     invoiceNextSriCheck: Date,
     invoiceCollectionError: String,
     contificoSource: { type: String, enum: ['nicole', 'sucree'], default: 'nicole' },
