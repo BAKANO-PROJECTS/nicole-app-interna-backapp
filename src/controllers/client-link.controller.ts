@@ -74,7 +74,7 @@ export async function renewClientLink(req: AuthRequest, res: Response, _next: Ne
     await order.save();
     res.status(HttpStatusCode.Ok).send({
       order,
-      clientLinkUrl: clientLinkUrl(order.clientLink.token),
+      clientLinkUrl: clientLinkUrl(order.clientLink.token, order.contificoSource),
       clientWhatsappMessage: clientWhatsappMessage(order),
     });
   } catch (error) {
