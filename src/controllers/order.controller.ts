@@ -301,7 +301,7 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
       res.status(HttpStatusCode.Created).send({
         message: "Order created successfully.",
         order: newOrder,
-        clientLinkUrl: clientLinkUrl(newOrder.clientLink!.token),
+        clientLinkUrl: clientLinkUrl(newOrder.clientLink!.token, newOrder.contificoSource),
         clientWhatsappMessage: clientWhatsappMessage(newOrder),
       });
       return;
