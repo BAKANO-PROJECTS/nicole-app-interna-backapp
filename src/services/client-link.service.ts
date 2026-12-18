@@ -6,6 +6,7 @@ import { models } from "../models";
 import CustomError from "../errors/customError.error";
 import { EmailService, escapeHtml } from "./email.service";
 import { ContificoService } from "./contifico.service";
+import { queueSucreeInvoice } from "./sucree-invoices.service";
 import { issueInvoiceNow } from "./invoice-issue.service";
 import type { NotificationType } from "../models/notification.model";
 import { normalizeEcPhone } from "../utils/phone.utils";
@@ -374,6 +375,11 @@ export async function completeClientLink(token: string, body: any) {
   // Factura: solo si todavía no se emitió (p. ej. Consumidor Final por plazo vencido).
   const alreadyInvoiced = order.invoiceStatus === "PROCESSED";
   const invoice = alreadyInvoiced ? null : parseInvoice(body.invoice, recipientPhone);
+  if (!alreadyInvoiced && order.contificoSource === "sucree" &&
+      ((Number(order.totalValue) >= CONSUMIDOR_FINAL_MAX_TOTAL && !invoice) ||
+        (invoice && /^9+$/.test(invoice.ruc)))) {
+    throw new CustomError("Completa los datos de factura con una cédula o RUC.", 400);
+  }
   // Venta de hoy para hoy: la factura la emite el punto de venta (retiro: la isla
   // elegida; delivery: la isla de salida), cualquiera sea la forma de pago. Se
   // guardan los datos (para la cajera) pero el sistema no la emite. Antes solo se
@@ -406,6 +412,7 @@ export async function completeClientLink(token: string, body: any) {
     details: `${order.deliveryType === "delivery" ? "Delivery" : `Retiro en ${order.branch}`} · ${date} ${time}${invoice ? ` · Factura a ${invoice.businessName}${posInvoices ? " (la emite el punto de venta)" : ""}` : ""}${posBranch ? ` · Factura en punto de venta: ${posBranch}` : ""}`,
   });
   order.updatedBy = "Cliente (link)";
+  if (invoice && !posInvoices) queueSucreeInvoice(order);
   await order.save();
 
   // Factura y avisos después de guardar: si fallan, la entrega ya quedó registrada.
@@ -429,7 +436,7 @@ export async function completeClientLink(token: string, body: any) {
     await notifyAdvisor(order, {
       type: "CLIENT_LINK_INVOICE_ERROR",
       title: "No se pudo emitir la factura",
-      message: `${invoiceResult.error}. Se reintenta esta noche; revísala en el pedido.`,
+      message: `${invoiceResult.error}. Revísala en el pedido antes de reintentar.`,
       email: true,
     });
   }
@@ -498,6 +505,7 @@ async function resolveNoInvoiceData(order: any): Promise<{ ok: boolean; error?: 
     order.invoiceNeeded = true;
     order.invoiceStatus = "PENDING";
     link.invoiceDeadlineHandled = "CONSUMIDOR_FINAL";
+    queueSucreeInvoice(order);
     order.markModified("clientLink");
     order.auditLog.push({
       user: "Sistema",
