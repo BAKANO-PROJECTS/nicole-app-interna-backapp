@@ -1,3 +1,4 @@
+import { ContificoService } from "../src/services/contifico.service";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -92,6 +93,35 @@ test("venta con enlace por marca sin enviar mensajes ni persistir pedidos", asyn
   assert.ok(send.mock.calls[1].arguments[0]!.bodyHtml.includes(expected));
   await assert.rejects(completeClientLink(token, input), { status: 409 });
   assert.equal((await post("/" + order.id + "/client-link/renew", {})).status, 409);
+
+  // El cliente completa el mismo pedido pagado. Solo se usa la cuenta de Sucrée.
+  const paid = await post("", { ...sale, products: [{ ...line, contifico_id: "cake", source: "sucree" }],
+    paymentDetails: { forma_cobro: "TRA", monto: 11.5, numero_comprobante: "prueba" } });
+  assert.equal(paid.status, 201);
+  const paidId = order.id;
+  assert.equal(order.invoiceQueuedAt, undefined);
+  t.mock.method(models.orders, "findOneAndUpdate", async (filter: any) => {
+    assert.equal(String(filter._id), paidId);
+    assert.equal(filter.invoiceSubmissionAt, null);
+    return order;
+  });
+  const saves: any[] = [];
+  t.mock.method(models.orders, "updateOne", async (_q: any, change: any) => {
+    saves.push(change.$set);
+    return { modifiedCount: 1 };
+  });
+  const invoice = t.mock.method(ContificoService.prototype, "createInvoice", async function(this: any, data: any) {
+    assert.equal(this.source, "sucree");
+    assert.equal(data.id, paidId);
+    return { id: "test-doc", total: 11.5 };
+  });
+  const payment = t.mock.method(ContificoService.prototype, "registerCollection", async () => ({}));
+  await completeClientLink(order.clientLink.token, { ...input, invoice: { needed: true, ruc: "0100000001",
+    businessName: "Ana Prueba", email: "prueba@example.org" } });
+  assert.equal(invoice.mock.callCount(), 1);
+  assert.equal(payment.mock.callCount(), 1);
+  assert.equal(saves[0].invoiceStatus, "PROCESSED");
+  assert.equal(saves[0].invoiceInfo.id, "test-doc");
 
   const legacy: any = await (await post("", { ...sale, products: [line] })).json();
   assert.match(legacy.clientWhatsappMessage, /Nicole Pastry Arts/);
