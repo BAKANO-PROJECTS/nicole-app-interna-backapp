@@ -165,6 +165,10 @@ export interface IOrder extends Document {
   invoiceError?: string;
   invoiceInfo?: any;
   invoiceSentToSriAt?: Date;
+  invoiceQueuedAt?: Date;
+  invoiceSubmissionAt?: Date;
+  invoiceNextSriCheck?: Date;
+  invoiceCollectionError?: string;
   contificoSource?: 'nicole' | 'sucree';
   productionStage: "PENDING" | "IN_PROCESS" | "FINISHED" | "DELAYED" | "VOID" | "AWAITING_CLIENT";
   productionNotes: string;
@@ -329,6 +333,10 @@ const OrderSchema = new Schema<IOrder>(
     },
     invoiceInfo: { type: Schema.Types.Mixed },
     invoiceSentToSriAt: { type: Date, default: undefined },
+    invoiceQueuedAt: Date,
+    invoiceSubmissionAt: Date,
+    invoiceNextSriCheck: Date,
+    invoiceCollectionError: String,
     contificoSource: { type: String, enum: ['nicole', 'sucree'], default: 'nicole' },
 
     // Production Fields
@@ -466,6 +474,8 @@ const OrderSchema = new Schema<IOrder>(
 
 // Idempotencia de la tienda online: un externalId = un pedido. Sparse para que los
 // pedidos manuales (sin webOrder) no choquen entre sí.
+OrderSchema.index({ invoiceQueuedAt: 1 }, { sparse: true });
+OrderSchema.index({ invoiceNextSriCheck: 1 }, { sparse: true });
 OrderSchema.index({wheelQueued:1,wheelPaidAt:1},{partialFilterExpression:{wheelQueued:true}});
 OrderSchema.index({ "webOrder.externalId": 1 }, { unique: true, sparse: true });
 
