@@ -32,15 +32,16 @@ export function webOrdersApiKeyMiddleware(req: Request, res: Response, next: Nex
 
   const providedHash = createHash("sha256").update(providedKey).digest();
   const validKeys = [expectedKey, process.env.WEB_ORDERS_API_KEY_SUCREE].filter((k): k is string => !!k);
-  const matches = validKeys.some((key) =>
+  const matches = validKeys.findIndex((key) =>
     timingSafeEqual(createHash("sha256").update(key).digest(), providedHash),
   );
 
-  if (!matches) {
+  if (matches < 0) {
     res.status(HttpStatusCode.Unauthorized).send({ message: "Clave de acceso inválida." });
     return;
   }
 
+  res.locals.storeSource = matches === 1 ? "sucree" : "nicole";
   next();
 }
 
