@@ -45,6 +45,8 @@ export interface IWebOrder {
   externalId: string;
   /** Código visible para el cliente, ej. "NP-7K2Q9X". */
   code?: string;
+  couponCode?: string;
+  couponDiscountCents?: number;
   customerEmail?: string;
   customerIdNumber?: string;
   /** Quien compró (v7). customerName/customerPhone del pedido son de quien recibe/retira. */
@@ -371,6 +373,8 @@ const OrderSchema = new Schema<IOrder>(
     webOrder: {
       externalId: { type: String },
       code: { type: String },
+      couponCode: { type: String },
+      couponDiscountCents: { type: Number },
       customerEmail: { type: String },
       customerIdNumber: { type: String },
       buyer: {
