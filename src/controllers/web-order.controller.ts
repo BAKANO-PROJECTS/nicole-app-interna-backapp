@@ -203,6 +203,21 @@ function validateWebOrderBody(body: any): string[] {
   if (!isFiniteNumber(body.totalValue) || body.totalValue < 0) {
     errors.push("totalValue debe ser un número mayor o igual a 0.");
   }
+  // La tienda calcula el importe antes del pago. Al sincronizar no se consulta la
+  // vigencia actual del cupón: una pausa posterior no debe cambiar una compra cerrada.
+  if (body.couponCode !== undefined || body.couponPercent !== undefined || body.couponDiscountCents !== undefined) {
+    const percent = body.couponPercent;
+    if (typeof body.couponCode !== "string" || !/^[A-Za-z0-9_-]{3,40}$/.test(body.couponCode) ||
+        !Number.isInteger(percent) || percent < 1 || percent > 99 || !Number.isSafeInteger(body.couponDiscountCents)) {
+      errors.push("Los datos del cupón no son válidos.");
+    } else if (!errors.length) {
+      const subtotal = body.products.reduce((sum: number, p: any) => sum + Math.round(p.price * 100) * p.quantity, 0);
+      const discount = Math.round(subtotal * percent / 100);
+      const expected = subtotal - discount + Math.round((body.deliveryValue || 0) * 100);
+      if (discount !== body.couponDiscountCents || expected !== Math.round(body.totalValue * 100))
+        errors.push("El total no coincide con el descuento sobre productos más el envío completo.");
+    }
+  }
   if (body.paymentMethod !== "Payphone" && body.paymentMethod !== "Transferencia" && body.paymentMethod !== RESERVA) {
     errors.push("paymentMethod debe ser 'Payphone', 'Transferencia' o 'Reserva'.");
   }
@@ -378,6 +393,7 @@ export async function createWebOrder(req: Request, res: Response, next: NextFunc
     const commentLines = [
       isReserva ? RESERVA_NOTE : null,
       `Pedido web ${code}${source === "sucree" ? " · tienda Sucrée" : ""}`,
+      body.couponCode ? `Cupón ${body.couponCode} · ${body.couponPercent}% en productos · −$${(body.couponDiscountCents / 100).toFixed(2)}` : null,
       contactLine,
       `Email: ${customerEmail}`,
       customerIdNumber ? `Cédula/RUC: ${customerIdNumber}` : null,
@@ -409,6 +425,8 @@ export async function createWebOrder(req: Request, res: Response, next: NextFunc
       products,
       deliveryType: body.deliveryType,
       totalValue: Number(body.totalValue),
+      // Contífico aplica este porcentaje una vez y excluye el envío en lineDiscountPercent.
+      ...(body.couponCode ? { globalDiscountPercentage: body.couponPercent } : {}),
       deliveryValue,
       paymentMethod,
       invoiceNeeded: body.invoiceNeeded === true,
@@ -437,6 +455,7 @@ export async function createWebOrder(req: Request, res: Response, next: NextFunc
         ...(buyerName || buyerPhone
           ? { buyer: { ...(buyerName ? { name: buyerName } : {}), ...(buyerPhone ? { phone: buyerPhone } : {}) } }
           : {}),
+        ...(body.couponCode ? { couponCode: body.couponCode, couponDiscountCents: body.couponDiscountCents } : {}),
         paymentMethod: body.paymentMethod,
         paymentStatus,
         paymentReference,
