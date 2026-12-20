@@ -3,7 +3,7 @@ import {registerWheel,paidCents} from "../utils/wheel-payment";
 import { Request, Response, NextFunction } from "express";
 import { alreadyInvoicedMessage, applyIslandSettle, isAppInvoiced } from "../utils/island-settle";
 import { CONTIFICO_CUENTA_BANCARIA_TRA } from "../config/contifico-cobro.config";
-import { isPrecioIvaIncluido, lineDiscountPercent } from "../config/precio-final.config";
+import { isDeliveryLine, isPrecioIvaIncluido, lineDiscountPercent } from "../config/precio-final.config";
 import axios, { HttpStatusCode } from "axios";
 import { models } from "../models";
 import { deliveryFilter, listByDeliveryTime } from "../services/order-delivery.service";
@@ -51,6 +51,25 @@ async function withCorrectService<T>(
       return result;
     }
     throw error;
+  }
+}
+
+function requireDeliveryCharge(order: {
+  deliveryType: string;
+  deliveryValue: number;
+  totalValue: number;
+  isGlobalCourtesy?: boolean;
+  products: { name?: string; contifico_id?: string; price: number; quantity: number; isCourtesy?: boolean }[];
+}) {
+  if (order.deliveryType !== "delivery") return;
+  const lines = order.products.filter(isDeliveryLine);
+  const fee = Math.round(Number(order.deliveryValue) * 100);
+  const total = Math.round(Number(order.totalValue) * 100);
+  const line = lines[0];
+  if (!line || lines.length !== 1 || Number(line.quantity) !== 1 || line.isCourtesy || order.isGlobalCourtesy ||
+      !Number.isSafeInteger(fee) || fee < 1 || Math.round(Number(line.price) * 100) !== fee ||
+      !Number.isSafeInteger(total) || total < fee) {
+    throw new CustomError("El delivery requiere un valor de envío mayor a $0 incluido en el total y sin cortesía.", 400);
   }
 }
 
@@ -270,9 +289,7 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
 
     // Auto-populate deliveryValue if it's 0 but there's a "Delivery" product
     if (!orderData.deliveryValue || orderData.deliveryValue === 0) {
-      const deliveryProduct = orderData.products.find((p: any) =>
-        p.name.toLowerCase().includes("delivery") || p.name.toLowerCase().includes("envío")
-      );
+      const deliveryProduct = orderData.products.find(isDeliveryLine);
       if (deliveryProduct) {
         orderData.deliveryValue = Number(deliveryProduct.price) * Number(deliveryProduct.quantity);
         // Also ensure deliveryType is set to delivery if we found a delivery fee
@@ -282,6 +299,7 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
       }
     }
 
+    requireDeliveryCharge(orderData);
     if (isClientLink) {
       orderData.clientLink.estimatedDeliveryValue = Number(orderData.deliveryValue) || 0;
       orderData.auditLog[0].details = "Venta con link: el cliente completa la entrega y la factura.";
@@ -816,6 +834,9 @@ export async function updateOrder(req: AuthRequest, res: Response, next: NextFun
       return;
     }
 
+    // Conservar los pedidos antiguos que se cerraron con envío gratis.
+    const legacyFreeDelivery = order.deliveryType === "delivery" && !Number(order.deliveryValue);
+
     // Update recursively or specifically
     if (updateData.deliveryPerson) order.deliveryPerson = updateData.deliveryPerson;
     if (updateData.deliveryValue !== undefined) order.deliveryValue = updateData.deliveryValue;
@@ -845,6 +866,10 @@ export async function updateOrder(req: AuthRequest, res: Response, next: NextFun
     // NEW: Allow updating core order data (products, payments)
     if (updateData.products) order.products = updateData.products;
     if (updateData.totalValue !== undefined) order.totalValue = updateData.totalValue;
+
+    if (!legacyFreeDelivery && ["deliveryType", "deliveryValue", "products", "totalValue"].some(k => order.isModified(k))) {
+      requireDeliveryCharge(order);
+    }
 
     // Payment updates
     // Pedidos web: el formulario de edición manda un paymentDetails por defecto (monto 0)
