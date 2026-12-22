@@ -1,5 +1,6 @@
 import {registerWheel} from "../utils/wheel-payment";
 import { randomBytes } from "crypto";
+import { isDeliveryLine } from "../config/precio-final.config";
 import axios from "axios";
 import { Types } from "mongoose";
 import { models } from "../models";
@@ -177,14 +178,18 @@ const SCHEDULE_TEXT = "Consulta los horarios disponibles en el enlace.";
 export function clientWhatsappMessage(order: any): string {
   const link = order.clientLink;
   const items = (order.products || [])
-    .filter((p: any) => !/delivery|env[ií]o/i.test(String(p.name || "")))
+    .filter((p: any) => !isDeliveryLine(p))
     .map((p: any) => `• ${p.quantity} x ${p.name}`)
     .join("\n");
+  const estimate = order.deliveryValue ?? link.estimatedDeliveryValue;
   const what = link.plannedType === "delivery" ? "la dirección de entrega (con el pin en el mapa)" : "la tienda donde lo retiras";
   return [
     `¡Hola${firstName(link.buyer?.name) ? ` ${firstName(link.buyer?.name)}` : ""}! Gracias por tu compra en ${storeName(order.contificoSource)}.`,
     "",
     `Total de tu pedido: ${money(order.totalValue)}`,
+    ...(link.plannedType === "delivery" && estimate != null
+      ? [`Delivery estimado (incluido en el total): ${money(estimate)}`]
+      : []),
     items,
     "",
     `Ahora completa en este link ${what}, la fecha y hora, y tus datos si necesitas factura:`,
