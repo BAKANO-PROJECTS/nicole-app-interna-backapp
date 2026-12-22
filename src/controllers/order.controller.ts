@@ -347,21 +347,26 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
       Link Maps: [Pegar Link Aquí]
     */
 
-    const productsString = orderData.products
-      .map((p: any) => `${p.quantity} x ${p.name}`)
+    const productsString = newOrder.products
+      .filter((product) => !isDeliveryLine(product))
+      .map((p) => `${p.quantity} x ${p.name}`)
       .join("\n");
 
-    const deliveryDateFormatted = new Date(orderData.deliveryDate).toLocaleDateString('es-EC');
+    // El día de entrega se guarda a medianoche UTC. La hora se guarda por separado.
+    const deliveryDateFormatted = ymdOf(newOrder.deliveryDate)?.split("-").reverse().join("/") || "Por definir";
+    const deliveryCharge = newOrder.deliveryType === "delivery"
+      ? `Valor Envío: $${newOrder.deliveryValue.toFixed(2)}`
+      : "";
 
     // Construct "Type of Order" string
     // e.g. "Delivery saliendo de Ceibos" or "Retiro en local - San Marino"
     let typeOfOrder = "";
-    if (orderData.skipProduction) {
-      typeOfOrder = `Retiro directo de tienda - ${orderData.exitPoint || orderData.branch || 'S/N'}`;
-    } else if (orderData.deliveryType === 'retiro') {
-      typeOfOrder = `Retiro en local - ${orderData.branch || 'S/N'}`;
+    if (newOrder.skipProduction) {
+      typeOfOrder = `Retiro directo de tienda - ${newOrder.exitPoint || newOrder.branch || 'S/N'}`;
+    } else if (newOrder.deliveryType === 'retiro') {
+      typeOfOrder = `Retiro en local - ${newOrder.branch || 'S/N'}`;
     } else {
-      typeOfOrder = `Delivery saliendo de - ${orderData.branch || 'S/N'}`;
+      typeOfOrder = `Delivery saliendo de - ${newOrder.branch || 'S/N'}`;
     }
 
     const whatsappMessage = `
@@ -369,28 +374,28 @@ CONFIRMACIÓN DE PEDIDO - NICOLE PASTRY
 
 Tipo de Orden: ${typeOfOrder}
 
-Cliente: ${orderData.customerName}
+Cliente: ${newOrder.customerName}
 
-Cédula/RUC: ${orderData.invoiceData?.ruc || "N/A"}
+Cédula/RUC: ${newOrder.invoiceData?.ruc || "N/A"}
 
-Correo: ${orderData.invoiceData?.email || "N/A"}
+Correo: ${newOrder.invoiceData?.email || "N/A"}
 
-Celular: ${orderData.customerPhone}
+Celular: ${newOrder.customerPhone}
 
 Fecha de Entrega: ${deliveryDateFormatted}
 
-Hora de Entrega/Retiro: ${orderData.deliveryTime}
+Hora de Entrega/Retiro: ${newOrder.deliveryTime || "Por definir"}
 
 Items (Nombre Contífico):
 
 ${productsString}
 
-Dirección de Entrega: ${orderData.deliveryType === 'delivery' ? orderData.deliveryAddress : 'N/A (Retiro)'}
+Dirección de Entrega: ${newOrder.deliveryType === 'delivery' ? newOrder.deliveryAddress : 'N/A (Retiro)'}
 
-Link Maps: ${orderData.googleMapsLink || 'N/A'}
+Link Maps: ${newOrder.googleMapsLink || 'N/A'}
 
-Motorizado: ${orderData.deliveryPerson?.name || 'Por asignar'}
-Valor Envío: $${orderData.deliveryValue || 0}
+Motorizado: ${newOrder.deliveryPerson?.name || 'Por asignar'}
+${deliveryCharge}
     `.trim();
 
     // 4. Send Response
