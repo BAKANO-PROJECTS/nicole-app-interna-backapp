@@ -206,6 +206,7 @@ export class POSService {
     // We could automatically mark dispatches as received here if we want to be strict,
     // but the user says "indicar que se saltara un paso", so we just set status to DELIVERED.
 
+    if (order.status !== "DELIVERED") order.pickupDeliveredAt = new Date();
     order.status = "DELIVERED";
     // Also update production stage or dispatch status if needed? 
     // For now, let's keep it focused on the top-level status.
