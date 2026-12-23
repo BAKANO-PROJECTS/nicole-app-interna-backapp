@@ -59,7 +59,7 @@ function eligible(row: TrackingRow, date: string, now: Date, state: "pending" | 
     return;
   }
   if (row.m1.state === state && row.m2.state === "pending" &&
-      time <= "09:30" && (!row.time || time < row.time) &&
+      time >= "08:30" && time <= "09:30" && (!row.time || time < row.time) &&
       ["IN_PROCESS", "FINISHED"].includes(row.production)) return "production";
 }
 
