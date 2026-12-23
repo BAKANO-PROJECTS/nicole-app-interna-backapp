@@ -2,7 +2,8 @@ import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { models } from "../models";
 import { IUser } from "../models/user.model";
-import { generateToken } from "../utils/jwt.handle";
+import { generateToken, SESSION_TTL, TOKEN_TTL } from "../utils/jwt.handle";
+import type { JwtPayload } from "../types/AuthRequest";
 import { EmailService } from "./email.service";
 
 const FRONTEND_URL = process.env.FRONTEND_URL || "https://app.nicole.com.ec";
@@ -31,6 +32,32 @@ export class UserService {
     };
 
     return data;
+  }
+
+  /** Solo recibe el JWT verificado por authMiddleware. No acepta datos del cuerpo. */
+  async renewSession(claims: JwtPayload | undefined, token: string): Promise<string | null> {
+    if (!claims || typeof claims !== "object") return null;
+    const { kind, id, iat, exp, sessionStart = iat } = claims;
+    // Los JWT de la app anteriores a la renovación no tenían kind ni sessionStart.
+    const legacy = kind === undefined && claims.sessionStart === undefined;
+    if (!legacy && (kind !== "app-session" || claims.sessionStart === undefined)) return null;
+    if (typeof id !== "string" || !/^[a-f0-9]{24}$/i.test(id)) return null;
+    if (!iat || !exp || !sessionStart || ![iat, exp, sessionStart].every(Number.isSafeInteger)) return null;
+    const deadline = sessionStart + SESSION_TTL;
+    if (sessionStart > iat || exp <= iat || exp > iat + TOKEN_TTL || exp > deadline) return null;
+
+    const user = await models.users.findById(id)
+      .select("name email role contificoSource updatedAt")
+      .lean<IUser & { updatedAt?: Date }>();
+    if (!user || user.role !== claims.role || user.email !== claims.email ||
+        (user.contificoSource || "nicole") !== claims.contificoSource) return null;
+    if (user.updatedAt && Math.floor(user.updatedAt.getTime() / 1000) > sessionStart) return null;
+
+    // La consulta puede tardar. Comprobar otra vez el vencimiento antes de firmar.
+    const now = Math.floor(Date.now() / 1000);
+    if (iat > now || now >= exp) return null;
+    if (now - iat < TOKEN_TTL / 2) return token;
+    return generateToken(user, sessionStart);
   }
 
   /**
