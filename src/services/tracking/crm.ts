@@ -1,3 +1,4 @@
+import { matchesName, provesOrder } from "./buyer";
 import CustomError from "../../errors/customError.error";
 import { normalizeEcPhone } from "../../utils/phone.utils";
 import { ec, hl, locationId } from "../mcp/highlevel.service";
@@ -7,6 +8,7 @@ interface Contact {
   id: string;
   locationId: string;
   firstName?: string;
+  lastName?: string;
   phone?: string;
   dnd?: boolean;
   dndSettings?: Record<string, { status: string }>;
@@ -19,6 +21,7 @@ interface Conversation {
 }
 
 interface Message {
+  contactId?: string;
   messageType: string;
   dateAdded: string;
   direction: string;
@@ -50,13 +53,10 @@ function validateBuyer(contact: Contact, phone: string, name: string) {
   );
   if (contact.dnd || blocked) throw conflict("El contacto tiene activado No molestar para WhatsApp.");
   const first = contact.firstName?.normalize("NFC").trim() || "";
-  if (first.length < 2 || first.length > 60 || !/^\p{L}+(?:[ ’'-]\p{L}+)*$/u.test(first)) {
+  if (!/^[\p{L} .’'-]{2,60}$/u.test(first) || !/\p{L}/u.test(first)) {
     throw conflict("Revisa el nombre del contacto en el CRM. Debe estar completo y sin emojis.");
   }
-  const word = fold(first).split(" ")[0];
-  if (!word || (name !== "" && word !== fold(name).split(" ")[0])) {
-    throw conflict("El primer nombre en el CRM no coincide con el comprador. Verifica el contacto.");
-  }
+  return !name || matchesName(name, first, contact.lastName);
 }
 
 // Un M2 distinto o un aviso posterior también impiden volver a una etapa anterior.
@@ -69,7 +69,8 @@ function alreadyNotified(body: string, stage: Stage) {
     /pedido hoy produccion|hoy es el dia de su pedido|ya esta en produccion/.test(text);
 }
 
-async function checkThread(id: string, date: string, stage: Stage) {
+interface Evidence { buyer: string; link?: string; code?: string; matched: boolean; contactId: string }
+async function checkThread(id: string, date: string, stage: Stage, proof: Evidence) {
   const query = new URLSearchParams({ limit: "100", type: "TYPE_WHATSAPP" });
   // HighLevel pagina hacia atrás. Si no alcanzamos el inicio del día, no arriesgar un duplicado.
   for (let count = 0; count < 3; count++) {
@@ -79,6 +80,10 @@ async function checkThread(id: string, date: string, stage: Stage) {
     for (const message of page.messages) {
       const day = ec(message.dateAdded)?.slice(0, 10);
       if (!day) throw historyError();
+      if (!proof.matched && message.contactId === proof.contactId && /whatsapp/i.test(message.messageType) &&
+          Date.parse(message.dateAdded) >= Date.parse(date) - 45 * 86400000) {
+        proof.matched = provesOrder(message.body || "", message.direction === "inbound", proof.buyer, proof.link, proof.code);
+      }
       if (day < date) reachedYesterday = true;
       if (day === date && message.direction === "outbound" && /whatsapp/i.test(message.messageType) &&
           alreadyNotified(message.body || "", stage)) {
@@ -92,7 +97,7 @@ async function checkThread(id: string, date: string, stage: Stage) {
   throw historyError();
 }
 
-async function checkHistory(contactId: string, date: string, stage: Stage) {
+async function checkHistory(contactId: string, date: string, stage: Stage, proof: Evidence) {
   const location = locationId("nicole");
   const query = new URLSearchParams({ locationId: location, contactId, limit: "10" });
   const { conversations, total } = await hl<{ conversations: Conversation[]; total?: number }>(
@@ -105,11 +110,11 @@ async function checkHistory(contactId: string, date: string, stage: Stage) {
     if (!validId(conversation.id) || conversation.contactId !== contactId || conversation.locationId !== location) {
       throw historyError();
     }
-    await checkThread(conversation.id, date, stage);
+    await checkThread(conversation.id, date, stage, proof);
   }
 }
 
-export async function findContact(phone: string, name: string, stage: Stage, date: string): Promise<string> {
+export async function findContact(phone: string, name: string, stage: Stage, date: string, orderId?: string): Promise<string> {
   if (!/^\+5939\d{8}$/.test(phone) || phone === "+593999999999") {
     throw conflict("Se requiere un celular ecuatoriano válido.");
   }
@@ -122,9 +127,18 @@ export async function findContact(phone: string, name: string, stage: Stage, dat
     if (!contacts.length) throw conflict("No hay un contacto con ese celular en el CRM de Nicole.");
     if (contacts.length !== 1 || nextCursor) throw conflict("Hay varios contactos con ese celular. Revisar en el CRM.");
     const contact = contacts[0];
-    validateBuyer(contact, phone, name);
+    const proof: Evidence = { matched: validateBuyer(contact, phone, name), contactId: contact.id, buyer: name };
+    if (!proof.matched && orderId) {
+      const { models } = await import("../../models");
+      const order = await models.orders.findById(orderId).select("clientLink.token webOrder.code").lean();
+      proof.link = order?.clientLink?.token;
+      proof.code = order?.webOrder?.code;
+    }
+    const mismatch = () => conflict("El nombre no coincide y falta confirmar el pedido en el chat.");
+    if (!proof.matched && !orderId) throw mismatch();
     // Nombre vacío reservado para la prueba interna con un contacto elegido por el administrador.
-    if (name !== "") await checkHistory(contact.id, date, stage);
+    if (name !== "") await checkHistory(contact.id, date, stage, proof);
+    if (!proof.matched) throw mismatch();
     return contact.id;
   } catch (error) {
     if (error instanceof CustomError) throw error;
