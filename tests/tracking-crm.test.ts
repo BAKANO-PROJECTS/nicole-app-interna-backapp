@@ -166,3 +166,29 @@ test("Diferencia rechazo explícito de resultado incierto, sin reintentar ni exp
   assert.equal((await enroll(buyer.id, "wf-test")).state, "error");
   assert.equal(calls.length, cases.length);
 });
+
+import { matchesName, provesOrder } from "../src/services/tracking/buyer";
+
+test("Variantes verificables sin coincidencias parciales arbitrarias", () => {
+  assert.ok(matchesName("María Fernanda León", "Mafer"));
+  assert.ok(matchesName("María Roxana Pérez", "Roxana"));
+  assert.ok(matchesName("Ana García", "AnaGarcía"));
+  assert.ok(matchesName("Verónica Molina", "Veronika"));
+  assert.ok(matchesName("Alejandra León", "Ale"));
+  assert.ok(matchesName("Ariana Bravo", "Od.", "Ariana Bravo"));
+  assert.ok(!matchesName("María Ruiz", "Mariana"));
+  assert.ok(!matchesName("María Ruiz", "Eva", "Ruiz"));
+  assert.ok(!matchesName("Juan", "Ju"));
+  assert.ok(!matchesName("Pamela", "."));
+});
+
+test("Prueba del pedido por enlace individual, código completo o identificación en respuesta entrante", () => {
+  const token = "a".repeat(32);
+  assert.ok(provesOrder("https://example.org/pedido/" + token, false, "Ana Ruiz", token));
+  assert.ok(!provesOrder("Enlace a /pedido/abc", false, "Ana Ruiz", token));
+  assert.ok(provesOrder("Mi pedido NC-00001", true, "Ana Ruiz", undefined, "NC-00001"));
+  assert.ok(!provesOrder("Mi pedido NC-000010", true, "Ana Ruiz", undefined, "NC-00001"));
+  assert.ok(provesOrder("Soy ANA Ruíz", true, "Ana Ruiz"));
+  assert.ok(!provesOrder("Hola Ana Ruiz", false, "Ana Ruiz"));
+  assert.ok(!provesOrder("Soy Ana", true, "Ana Ruiz"));
+});
