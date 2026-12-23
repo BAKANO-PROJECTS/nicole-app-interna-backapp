@@ -58,14 +58,15 @@ test("Sin celular ecuatoriano válido no se automatiza ni se usa el teléfono de
 test("M1 requiere avance real, fecha de hoy y su ventana en Ecuador", () => {
   assert.equal(ecDay(new Date("2026-12-25T04:59Z")), date);
   assert.equal(stage({}, "07:59"), undefined);
-  assert.equal(stage({}, "08:00"), "production");
+  assert.equal(stage({}, "08:29"), undefined);
+  assert.equal(stage({}, "08:30"), "production");
   assert.equal(stage({}, "09:30", { ...order, production: "FINISHED" }), "production");
   assert.equal(stage({}, "09:31"), undefined);
   assert.equal(stage({}, "09:15", { ...order, time: "09:00" }), undefined);
-  assert.equal(stage({}, "08:20", { ...order, skipProduction: true }), undefined);
-  assert.equal(stage({}, "08:20", { ...order, production: "PENDING" }), undefined);
-  assert.equal(stage({ paused: true }, "08:20"), undefined);
-  assert.equal(stage({ m1: accepted }, "08:20"), undefined);
+  assert.equal(stage({}, "08:35", { ...order, skipProduction: true }), undefined);
+  assert.equal(stage({}, "08:35", { ...order, production: "PENDING" }), undefined);
+  assert.equal(stage({ paused: true }, "08:35"), undefined);
+  assert.equal(stage({ m1: accepted }, "08:35"), undefined);
   const future = makeRow(order, {}, "2026-12-25", at("09:00"));
   assert.deepEqual(future.actions, ["pause"]);
   assert.equal(due(future, "2026-12-25", at("09:00")), undefined);
