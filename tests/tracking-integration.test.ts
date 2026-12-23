@@ -19,7 +19,7 @@ test("Bandeja y cron aislados: autorización, prueba, concurrencia, incidencias 
   const password = randomUUID();
   process.env = { ...original, VERCEL_ENV: "production", HIGHLEVEL_PIT: randomUUID(), HIGHLEVEL_LOCATION_ID: "test" };
   const date = "2026-12-23";
-  const now = new Date(date + "T13:10:00Z");
+  const now = new Date(date + "T13:30:00Z");
   t.mock.timers.enable({ apis: ["Date"], now });
   const user = await models.users.create({ name: "Admin", email: "test@example.invalid", role: "admin",
     password: await bcrypt.hash(password, 4) });
@@ -117,4 +117,20 @@ test("Bandeja y cron aislados: autorización, prueba, concurrencia, incidencias 
   assert.equal((await runTracking()).mode, "manual");
   await models.users.updateOne({ _id: user.id }, { $set: { contificoSource: "sucree" } });
   assert.equal((await request("/")).status, 403);
+});
+
+test("Las pruebas externas solo acreditan los cuatro flujos exactos y no habilitan clientes", async t => {
+  const { externalTrials } = await import("../src/services/tracking/events");
+  const original = process.env;
+  const rows = stages.map(stage => ({
+    stage, mark: { at: new Date().toISOString(), deliveryAt: new Date().toISOString(), state: "accepted", delivery: "read" },
+  }));
+  process.env = { ...original, TRACKING_VERIFIED_SETUP: "matching", TRACKING_TRIAL_RECEIPTS: JSON.stringify(rows) };
+  t.after(() => { process.env = original; });
+  assert.deepEqual(externalTrials("matching"), rows);
+  assert.deepEqual(externalTrials("other"), []);
+  process.env.TRACKING_TRIAL_RECEIPTS = JSON.stringify(rows.slice(1));
+  assert.deepEqual(externalTrials("matching"), []);
+  process.env.TRACKING_TRIAL_RECEIPTS = "invalid";
+  assert.deepEqual(externalTrials("matching"), []);
 });
