@@ -29,7 +29,7 @@ async function dispatch(date: string, candidate: TrackingOrder, setup: Setup) {
   let claimed = false;
   let requested = false;
   try {
-    const contact = await findContact(order.phone, order.name, stage, date);
+    const contact = await findContact(order.phone, order.name, stage, date, order.id);
     const [updated, saved, enabled] = await Promise.all([
       loadOrder(date, id), Records.findById(snapshot._id).lean(), active(date, setup.key),
     ]);
