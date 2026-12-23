@@ -44,10 +44,10 @@ async function confirmation(t: TestContext, input: object) {
 
 test("la confirmación manual conserva el día de entrega y separa el envío de los productos", async (t) => {
   const message = await confirmation(t, delivery);
-  assert.match(message, /Fecha de Entrega: 23\/12\/2026/);
-  assert.match(message, /Hora de Entrega\/Retiro: 10:00/);
+  assert.match(message, /📅 Fecha de Entrega: 23\/12\/2026/);
+  assert.match(message, /🕐 Hora de Entrega\/Retiro: 10:00/);
   assert.match(message, /1 x Torta/);
-  assert.match(message, /Valor Envío: \$9\.00/);
+  assert.match(message, /🛵 Valor del delivery: \$9\.00/);
   assert.doesNotMatch(message, /1 x Delivery/);
 });
 
@@ -55,13 +55,13 @@ test("el retiro no muestra una tarifa de envío", async (t) => {
   const message = await confirmation(t, {
     deliveryType: "retiro", branch: "Entre Ríos", products: [cake], deliveryDate: "2027-01-01T00:00:00Z",
   });
-  assert.match(message, /Fecha de Entrega: 01\/01\/2027/);
-  assert.doesNotMatch(message, /Valor Envío/);
+  assert.match(message, /📅 Fecha de Entrega: 01\/01\/2027/);
+  assert.doesNotMatch(message, /🛵 Valor del delivery/);
 });
 
 test("el enlace pendiente muestra el envío incluido sin confirmar fecha ni hora", async (t) => {
   const message = await confirmation(t, { ...delivery, clientLink: { plannedType: "delivery" } });
   assert.match(message, /Total de tu pedido: \$20\.50/);
-  assert.match(message, /Delivery estimado \(incluido en el total\): \$9\.00/);
+  assert.match(message, /🛵 Delivery estimado \(incluido en el total\): \$9\.00/);
   assert.doesNotMatch(message, /1 x Delivery|23\/12\/2026|2026-12-23|10:00/);
 });
