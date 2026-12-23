@@ -6,6 +6,8 @@ export interface JwtPayload {
   name: string;
   role: string;
   contificoSource?: string;
+  kind?: string;
+  sessionStart?: number;
   iat?: number;
   exp?: number;
 }
