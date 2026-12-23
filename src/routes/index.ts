@@ -1,3 +1,4 @@
+import TrackingRouter from "./tracking.router";
 import express, { Application } from "express";
 import OrderRouter from "./order.router";
 import ProductRouter from "./product.router";
@@ -38,6 +39,7 @@ function routerApi(app: Application) {
   const router = express.Router();
   app.use("/api", router);
   router.use("/orders", OrderRouter);
+  router.use("/order-tracking", TrackingRouter);
   router.use("/mcp-portal", McpPortalRouter);
   router.use("/mcp", McpRouter);
   router.use("/products", ProductRouter);
