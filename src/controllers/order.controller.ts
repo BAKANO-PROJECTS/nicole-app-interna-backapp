@@ -81,6 +81,7 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
     delete orderData.wheelPaidAt;
     delete orderData.wheelQueued;
     delete orderData.deliveryManaged;
+    delete orderData.pickupDeliveredAt;
     const jwtUser = req.user;
 
     // Fetch fresh user to avoid stale JWT issues
