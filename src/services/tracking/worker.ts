@@ -1,3 +1,4 @@
+import { syncMessages, watchMessage } from "./events";
 import { randomUUID } from "node:crypto";
 import { Claims, Controls, Records } from "../../models/order-tracking.model";
 import CustomError from "../../errors/customError.error";
@@ -45,8 +46,9 @@ async function dispatch(date: string, candidate: TrackingOrder, setup: Setup) {
       throw new CustomError("Ya se reservó este aviso para el celular. Verifica el historial y registra el envío.", 409);
     }
     requested = true;
+    const at = new Date().toISOString();
     result = await enroll(contact, setup.ids[stage]);
-
+    if (result.state !== "error") await watchMessage(date, id + ":" + field, stage, contact, at);
   } catch (e) {
     result = {
       state: requested ? "unknown" : "error",
@@ -65,6 +67,12 @@ async function dispatch(date: string, candidate: TrackingOrder, setup: Setup) {
 }
 
 export async function runTracking() {
+  if (process.env.VERCEL_ENV !== "production") return { mode: "manual" };
+  const [summary] = await Promise.all([dispatchDue(), syncMessages()]);
+  return summary;
+}
+
+async function dispatchDue() {
   const now = new Date();
   const date = ecDay(now);
   const hour = new Date(+now - 18000000).toISOString().slice(11, 16);
