@@ -186,16 +186,16 @@ export function clientWhatsappMessage(order: any): string {
   return [
     `¡Hola${firstName(link.buyer?.name) ? ` ${firstName(link.buyer?.name)}` : ""}! Gracias por tu compra en ${storeName(order.contificoSource)}.`,
     "",
-    `Total de tu pedido: ${money(order.totalValue)}`,
+    `🧾 Total de tu pedido: ${money(order.totalValue)}`,
     ...(link.plannedType === "delivery" && estimate != null
-      ? [`Delivery estimado (incluido en el total): ${money(estimate)}`]
+      ? [`🛵 Delivery estimado (incluido en el total): ${money(estimate)}`]
       : []),
     items,
     "",
-    `Ahora completa en este link ${what}, la fecha y hora, y tus datos si necesitas factura:`,
+    `🔗 Ahora completa en este link ${what}, la fecha y hora, y tus datos si necesitas factura:`,
     clientLinkUrl(link.token, order.contificoSource),
     "",
-    `${SCHEDULE_TEXT} El enlace vence en ${CLIENT_LINK_TTL_DAYS} días.`,
+    `📅 ${SCHEDULE_TEXT} El enlace vence en ${CLIENT_LINK_TTL_DAYS} días.`,
   ].join("\n");
 }
 
