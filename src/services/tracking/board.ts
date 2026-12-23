@@ -1,3 +1,4 @@
+import { dayReceipts } from "./events";
 import { createHash } from "node:crypto";
 import { Claims, Records } from "../../models/order-tracking.model";
 import CustomError from "../../errors/customError.error";
@@ -62,9 +63,9 @@ export async function save(snapshot: Snapshot, patch: History, by: string, actio
 }
 
 export async function board(date: string, user: Operator): Promise<Board> {
-  const [orders, config, records] = await Promise.all([
+  const [orders, config, records, receipts] = await Promise.all([
     loadOrders(date, user.seller), connection(date, user.manager),
-    Records.find({ date }).select("-audit").lean(),
+    Records.find({ date }).select("-audit").lean(), dayReceipts(date),
   ]);
   const now = new Date();
   const saved = new Map(records.map(r => [r._id, r]));
@@ -72,6 +73,12 @@ export async function board(date: string, user: Operator): Promise<Board> {
   for (const o of orders) counts.set(o.phone, (counts.get(o.phone) || 0) + 1);
   const rows = orders.map(o => {
     const row = present(date, o, current(date, o, saved.get(keyOf(date, o.id))), now);
+    for (const field of slots) {
+      const update = receipts.get(keyOf(date, o.id) + ":" + field);
+      if (update && ["accepted", "unknown", "manual"].includes(row[field].state)) {
+        row[field] = { ...row[field], ...update };
+      }
+    }
     if (o.phone && counts.get(o.phone)! > 1) row.alerts.push("Celular repetido. Revisar juntos los pedidos y conciliar en el CRM.");
     if (!config.live) row.actions = row.actions.filter(a => a !== "retry");
     return row;
