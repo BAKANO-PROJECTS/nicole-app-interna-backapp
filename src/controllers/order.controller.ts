@@ -331,31 +331,16 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
       return;
     }
 
-    // 3. Generate WhatsApp Message (Strict Format)
-    /*
-      CONFIRMACIÓN DE PEDIDO - NICOLE PASTRY
-      Tipo de Orden: [Ej: Delivery saliendo de Ceibos]
-      Cliente: [Nombre]
-      Cédula/RUC: [Dato]
-      Correo: [Dato]
-      Celular: [Dato]
-      Fecha de Entrega: [DD/MM/AAAA]
-      Hora de Entrega/Retiro: [Hora solicitada por cliente]
-      Items (Nombre Contífico):
-      [Cantidad] x [Nombre Exacto en Contífico]
-      Dirección de Entrega: [Texto]
-      Link Maps: [Pegar Link Aquí]
-    */
-
+    // Confirmación para compartir por WhatsApp.
     const productsString = newOrder.products
       .filter((product) => !isDeliveryLine(product))
-      .map((p) => `${p.quantity} x ${p.name}`)
+      .map((p) => `• ${p.quantity} x ${p.name}`)
       .join("\n");
 
     // El día de entrega se guarda a medianoche UTC. La hora se guarda por separado.
     const deliveryDateFormatted = ymdOf(newOrder.deliveryDate)?.split("-").reverse().join("/") || "Por definir";
     const deliveryCharge = newOrder.deliveryType === "delivery"
-      ? `Valor Envío: $${newOrder.deliveryValue.toFixed(2)}`
+      ? `🛵 Valor del delivery: $${newOrder.deliveryValue.toFixed(2)}`
       : "";
 
     // Construct "Type of Order" string
@@ -369,34 +354,28 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
       typeOfOrder = `Delivery saliendo de - ${newOrder.branch || 'S/N'}`;
     }
 
-    const whatsappMessage = `
-CONFIRMACIÓN DE PEDIDO - NICOLE PASTRY
-
-Tipo de Orden: ${typeOfOrder}
-
-Cliente: ${newOrder.customerName}
-
-Cédula/RUC: ${newOrder.invoiceData?.ruc || "N/A"}
-
-Correo: ${newOrder.invoiceData?.email || "N/A"}
-
-Celular: ${newOrder.customerPhone}
-
-Fecha de Entrega: ${deliveryDateFormatted}
-
-Hora de Entrega/Retiro: ${newOrder.deliveryTime || "Por definir"}
-
-Items (Nombre Contífico):
-
-${productsString}
-
-Dirección de Entrega: ${newOrder.deliveryType === 'delivery' ? newOrder.deliveryAddress : 'N/A (Retiro)'}
-
-Link Maps: ${newOrder.googleMapsLink || 'N/A'}
-
-Motorizado: ${newOrder.deliveryPerson?.name || 'Por asignar'}
-${deliveryCharge}
-    `.trim();
+    const whatsappMessage = [
+      "✅ *CONFIRMACIÓN DE PEDIDO - NICOLE PASTRY*",
+      "",
+      `👤 Cliente: ${newOrder.customerName}`,
+      `📱 Celular: ${newOrder.customerPhone}`,
+      "",
+      "🧁 *Pedido*",
+      productsString,
+      "",
+      `📦 Tipo de Orden: ${typeOfOrder}`,
+      `📅 Fecha de Entrega: ${deliveryDateFormatted}`,
+      `🕐 Hora de Entrega/Retiro: ${newOrder.deliveryTime || "Por definir"}`,
+      ...(newOrder.deliveryType === "delivery" ? [
+        deliveryCharge,
+        `📍 Dirección de Entrega: ${newOrder.deliveryAddress || "Por definir"}`,
+        `🗺️ Link Maps: ${newOrder.googleMapsLink || "N/A"}`,
+        `🏍️ Motorizado: ${newOrder.deliveryPerson?.name || "Por asignar"}`,
+      ] : []),
+      "",
+      `🧾 Cédula/RUC: ${newOrder.invoiceData?.ruc || "N/A"}`,
+      `✉️ Correo: ${newOrder.invoiceData?.email || "N/A"}`,
+    ].join("\n");
 
     // 4. Send Response
     res.status(HttpStatusCode.Created).send({
