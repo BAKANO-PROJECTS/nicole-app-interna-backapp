@@ -1,8 +1,20 @@
 import type { Request, Response, NextFunction } from "express";
 import { UserService } from "../services/user.service";
 import { AuthRequest } from "../types/AuthRequest";
+import { sessionInvalid } from "../middlewares/auth.middleware";
 
 const userService = new UserService();
+
+export async function renewSession(req: AuthRequest, res: Response) {
+  res.set("Cache-Control", "no-store");
+  try {
+    const token = await userService.renewSession(req.user, req.headers.authorization!.split(" ")[1]);
+    if (!token) return sessionInvalid(res);
+    res.status(200).send({ token });
+  } catch {
+    res.status(503).send({ message: "No se pudo renovar la sesión. Inténtalo más tarde." });
+  }
+}
 
 export async function forgotPassword(
   req: Request,
