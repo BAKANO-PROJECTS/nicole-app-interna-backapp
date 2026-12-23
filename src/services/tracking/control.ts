@@ -1,3 +1,4 @@
+import { externalTrials, testReceipts, watchMessage } from "./events";
 import { createHash } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { Controls } from "../../models/order-tracking.model";
@@ -16,9 +17,10 @@ export async function connection(date: string, manager: boolean) {
   const live = enabled && !!setup.key && activation?.key === setup.key;
   const common = { live, configured: !!setup.key, canManage: manager };
   if (!manager) return common;
-  const tests = setup.key ? (await Controls.findById("test:" + setup.key).lean())?.tested || [] : [];
+  const trials = await testReceipts(setup.key);
+  const tests = externalTrials(setup.key).length ? stages : setup.key ? (await Controls.findById("test:" + setup.key).lean())?.tested || [] : [];
   return {
-    ...common, tests, tested: stages.every(s => tests.includes(s)), enabled,
+    ...common, trials, tests, tested: stages.every(s => tests.includes(s)), enabled,
     connection: enabled && !live ? "En pausa por cambios en el CRM. " + setup.message : setup.message,
   };
 }
@@ -72,6 +74,7 @@ export async function configure(user: Operator, input: Request) {
     await limit("trial:" + key + ":" + stage + ":" + destination, 90);
     const result = await enroll(contact, ids[stage]);
     const accepted = result.state === "accepted";
+    if (accepted) await watchMessage(testId, stage, stage, contact, at.toISOString());
     await Controls.updateOne({ _id: testId }, {
       $set: { at, by: user.name },
       ...(accepted && { $addToSet: { tested: stage } }),
@@ -80,7 +83,7 @@ export async function configure(user: Operator, input: Request) {
     if (!accepted) throw new CustomError(result.detail || "Comprueba el resultado en el CRM.", 409);
     return "El CRM aceptó la prueba. Verifica el mensaje en el celular interno.";
   }
-  if (operation !== "enable" || !input.confirmed || !(await Controls.exists({ _id: testId, tested: { $all: stages } }))) {
+  if (operation !== "enable" || !input.confirmed || (!externalTrials(key).length && !(await Controls.exists({ _id: testId, tested: { $all: stages } })))) {
     throw new CustomError("Prueba las cuatro plantillas y confirma su recepción antes de activar.", 409);
   }
   await Controls.updateOne({ _id: date }, {
