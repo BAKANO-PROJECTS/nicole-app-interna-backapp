@@ -128,6 +128,7 @@ export interface IOrder extends Document {
   deliveryTime?: string;
   /** Coordinación del transporte, independiente del cobro y del estado web. */
   deliveryManaged?: boolean;
+  pickupDeliveredAt?: Date;
   customerName: string;
   customerPhone: string;
   salesChannel: string;
@@ -268,6 +269,7 @@ const OrderSchema = new Schema<IOrder>(
     },
     deliveryTime: { type: String, required: false },
     deliveryManaged: Boolean,
+    pickupDeliveredAt: Date,
     customerName: { type: String, required: true },
     customerPhone: { type: String, required: true },
     salesChannel: { type: String, required: true },
