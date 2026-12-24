@@ -1,3 +1,4 @@
+import { orderSearch } from "../../utils/order-search";
 import { Types } from "mongoose";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -149,7 +150,7 @@ export function buildMcpServer(userEmail: string) {
         fecha_por: FechaPor,
         marca: Marca,
         canal: z.string().optional().describe("Canal de venta exacto, p. ej. 'Tienda Online'"),
-        texto: z.string().optional().describe("Nombre del cliente o teléfono"),
+        texto: z.string().optional().describe("Comprador, destinatario, teléfono, cédula/RUC, correo o código web"),
         pago: z.enum(["todos", "pendiente", "pagado"]).default("todos"),
         incluir_anulados: z.boolean().default(false),
         limite: z.number().int().min(1).max(100).default(30),
@@ -160,11 +161,7 @@ export function buildMcpServer(userEmail: string) {
       const q: any = { ...brandFilter(marca), ...(incluir_anulados ? {} : NOT_VOID) };
       if (desde || hasta) Object.assign(q, range(desde || hasta!, hasta || desde!, fecha_por));
       if (canal) q.salesChannel = canal;
-      if (texto) {
-        const safe = texto.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const digits = texto.replace(/\D/g, "");
-        q.$or = [{ customerName: new RegExp(safe, "i") }, ...(digits.length >= 6 ? [{ customerPhone: new RegExp(digits.slice(-8)) }] : [])];
-      }
+      if (texto?.trim()) q.$or = orderSearch(texto);
       let orders: any[] = await models.orders
         .find(q)
         .sort({ createdAt: -1 })

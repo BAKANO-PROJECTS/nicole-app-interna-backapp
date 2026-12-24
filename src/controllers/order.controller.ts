@@ -1,3 +1,4 @@
+import { orderSearch } from "../utils/order-search";
 import { confirmPaidReserva } from "../utils/reserva-payment";
 import {registerWheel,paidCents} from "../utils/wheel-payment";
 import { Request, Response, NextFunction } from "express";
@@ -16,7 +17,7 @@ import { Types } from "mongoose";
 import { applyWebPayment, queueWebInvoice } from "./web-order.controller";
 import { queueSucreeInvoice, issueSucreeInvoice } from "../services/sucree-invoices.service";
 import { applyClientLinkMode, clientLinkUrl, clientWhatsappMessage } from "../services/client-link.service";
-import { normalizeEcPhone, phoneSearchRegex } from "../utils/phone.utils";
+import { normalizeEcPhone } from "../utils/phone.utils";
 import { assertDeliverySlotAvailable, deliverySlotsFor, ymdOf } from "../services/delivery-capacity.service";
 import { NOT_DISCARDED, hasPayment, isDiscarded, isReservaOrder } from "../utils/reserva";
 import { APP_INVOICES_FILTER, isPosInvoice, posInvoiceMessage, resolvePosInvoiceBranch } from "../utils/pos-invoice";
@@ -395,20 +396,7 @@ export async function getOrders(req: AuthRequest, res: Response, next: NextFunct
       }
     }
 
-    // 1. Search Filter (Name, RUC, Email)
-    if (search) {
-      const searchRegex = new RegExp(String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      query.$or = [
-        { customerName: searchRegex },
-        { "invoiceData.ruc": searchRegex },
-        { "invoiceData.email": searchRegex }
-      ];
-      // Teléfono: encuentra igual "0991234567", "+593 99 123 4567" o "99 123 4567".
-      const phoneRegex = phoneSearchRegex(String(search));
-      if (phoneRegex) {
-        query.$or.push({ customerPhone: phoneRegex }, { "clientLink.buyer.phone": phoneRegex });
-      }
-    }
+    if (typeof search === "string" && search.trim()) query.$or = orderSearch(search);
 
     // Date Filters
     if (startDate || endDate) {
