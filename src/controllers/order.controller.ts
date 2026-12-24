@@ -3,7 +3,8 @@ import {registerWheel,paidCents} from "../utils/wheel-payment";
 import { Request, Response, NextFunction } from "express";
 import { alreadyInvoicedMessage, applyIslandSettle, isAppInvoiced } from "../utils/island-settle";
 import { CONTIFICO_CUENTA_BANCARIA_TRA } from "../config/contifico-cobro.config";
-import { isDeliveryLine, isPrecioIvaIncluido, lineDiscountPercent } from "../config/precio-final.config";
+import { isDeliveryLine } from "../config/precio-final.config";
+import { requireDeliveryCharge, saleTotal } from "../services/delivery-charge.service";
 import axios, { HttpStatusCode } from "axios";
 import { models } from "../models";
 import { deliveryFilter, listByDeliveryTime } from "../services/order-delivery.service";
@@ -51,25 +52,6 @@ async function withCorrectService<T>(
       return result;
     }
     throw error;
-  }
-}
-
-function requireDeliveryCharge(order: {
-  deliveryType: string;
-  deliveryValue: number;
-  totalValue: number;
-  isGlobalCourtesy?: boolean;
-  products: { name?: string; contifico_id?: string; price: number; quantity: number; isCourtesy?: boolean }[];
-}) {
-  if (order.deliveryType !== "delivery") return;
-  const lines = order.products.filter(isDeliveryLine);
-  const fee = Math.round(Number(order.deliveryValue) * 100);
-  const total = Math.round(Number(order.totalValue) * 100);
-  const line = lines[0];
-  if (!line || lines.length !== 1 || Number(line.quantity) !== 1 || line.isCourtesy || order.isGlobalCourtesy ||
-      !Number.isSafeInteger(fee) || fee < 1 || Math.round(Number(line.price) * 100) !== fee ||
-      !Number.isSafeInteger(total) || total < fee) {
-    throw new CustomError("El delivery requiere un valor de envío mayor a $0 incluido en el total y sin cortesía.", 400);
   }
 }
 
@@ -264,28 +246,7 @@ export async function createOrder(req: AuthRequest, res: Response, next: NextFun
 
     // Calculate totalValue if missing
     if (orderData.totalValue === undefined || orderData.totalValue === null) {
-      if (orderData.isGlobalCourtesy) {
-        orderData.totalValue = 0;
-      } else {
-        const subtotal = orderData.products.reduce((sum: number, p: any) => {
-          // El descuento global no toca el delivery (ver lineDiscountPercent).
-          const discount = lineDiscountPercent(p, orderData);
-          const itemTotal = (Number(p.price) * Number(p.quantity)) * ((100 - discount) / 100);
-          return sum + itemTotal;
-        }, 0);
-
-        const iva = orderData.products.reduce((sum: number, p: any) => {
-          const discount = lineDiscountPercent(p, orderData);
-          // El precio de delivery y de la Torta Personalizada ya trae el IVA dentro,
-          // así que no se le suma nada encima (ver precio-final.config.ts).
-          if (isPrecioIvaIncluido(p)) return sum;
-
-          const itemTotal = (Number(p.price) * Number(p.quantity)) * ((100 - discount) / 100);
-          return sum + (itemTotal * 0.15);
-        }, 0);
-
-        orderData.totalValue = Number((subtotal + iva).toFixed(2));
-      }
+      orderData.totalValue = saleTotal(orderData);
     }
 
     // Auto-populate deliveryValue if it's 0 but there's a "Delivery" product
@@ -820,7 +781,7 @@ export async function updateOrder(req: AuthRequest, res: Response, next: NextFun
     }
 
     // Conservar los pedidos antiguos que se cerraron con envío gratis.
-    const legacyFreeDelivery = order.deliveryType === "delivery" && !Number(order.deliveryValue);
+    const legacyFreeDelivery = order.contificoSource !== "sucree" && order.deliveryType === "delivery" && !Number(order.deliveryValue);
 
     // Update recursively or specifically
     if (updateData.deliveryPerson) order.deliveryPerson = updateData.deliveryPerson;
@@ -852,7 +813,14 @@ export async function updateOrder(req: AuthRequest, res: Response, next: NextFun
     if (updateData.products) order.products = updateData.products;
     if (updateData.totalValue !== undefined) order.totalValue = updateData.totalValue;
 
-    if (!legacyFreeDelivery && ["deliveryType", "deliveryValue", "products", "totalValue"].some(k => order.isModified(k))) {
+    if (order.contificoSource === "sucree" && order.clientLink?.status === "PENDING") {
+      if (order.deliveryType !== order.clientLink.plannedType) {
+        throw new CustomError("El tipo de entrega debe coincidir con el enlace del cliente.", 400);
+      }
+      if (order.deliveryType === "delivery") order.clientLink.estimatedDeliveryValue = order.deliveryValue;
+    }
+    if (!legacyFreeDelivery && (order.contificoSource === "sucree" ||
+        ["deliveryType", "deliveryValue", "products", "totalValue"].some(k => order.isModified(k)))) {
       requireDeliveryCharge(order);
     }
 

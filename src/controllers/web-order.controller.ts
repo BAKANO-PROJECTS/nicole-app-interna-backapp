@@ -148,7 +148,7 @@ function isValidDateString(value: string): boolean {
 /**
  * Valida el body de POST /web-orders. Devuelve la lista de errores (vacía si todo ok).
  */
-function validateWebOrderBody(body: any): string[] {
+export function validateWebOrderBody(body: any, storeSource?: string): string[] {
   const errors: string[] = [];
   if (!body || typeof body !== "object") return ["El cuerpo de la petición debe ser un objeto JSON."];
 
@@ -174,6 +174,12 @@ function validateWebOrderBody(body: any): string[] {
 
   if (body.deliveryValue !== undefined && (!isFiniteNumber(body.deliveryValue) || body.deliveryValue < 0)) {
     errors.push("deliveryValue debe ser un número mayor o igual a 0.");
+  }
+  const sucreeDelivery = body.deliveryType === "delivery" &&
+    (storeSource === "sucree" || webOrderSource(body) === "sucree");
+  const feeCents = Math.round((body.deliveryValue || 0) * 100);
+  if (sucreeDelivery && (!Number.isSafeInteger(feeCents) || feeCents < 1 || feeCents / 100 !== body.deliveryValue)) {
+    errors.push("El delivery de Sucrée requiere una tarifa positiva en centavos.");
   }
   if (body.deliveryKm !== undefined && body.deliveryKm !== null && (!isFiniteNumber(body.deliveryKm) || body.deliveryKm < 0)) {
     errors.push("deliveryKm debe ser un número mayor o igual a 0.");
@@ -205,18 +211,20 @@ function validateWebOrderBody(body: any): string[] {
   }
   // La tienda calcula el importe antes del pago. Al sincronizar no se consulta la
   // vigencia actual del cupón: una pausa posterior no debe cambiar una compra cerrada.
-  if (body.couponCode !== undefined || body.couponPercent !== undefined || body.couponDiscountCents !== undefined) {
+  const hasCoupon = body.couponCode !== undefined || body.couponPercent !== undefined || body.couponDiscountCents !== undefined;
+  if (hasCoupon) {
     const percent = body.couponPercent;
     if (typeof body.couponCode !== "string" || !/^[A-Za-z0-9_-]{3,40}$/.test(body.couponCode) ||
         !Number.isInteger(percent) || percent < 1 || percent > 99 || !Number.isSafeInteger(body.couponDiscountCents)) {
       errors.push("Los datos del cupón no son válidos.");
-    } else if (!errors.length) {
-      const subtotal = body.products.reduce((sum: number, p: any) => sum + Math.round(p.price * 100) * p.quantity, 0);
-      const discount = Math.round(subtotal * percent / 100);
-      const expected = subtotal - discount + Math.round((body.deliveryValue || 0) * 100);
-      if (discount !== body.couponDiscountCents || expected !== Math.round(body.totalValue * 100))
-        errors.push("El total no coincide con el descuento sobre productos más el envío completo.");
     }
+  }
+  if (!errors.length && (hasCoupon || sucreeDelivery)) {
+    const subtotal = body.products.reduce((sum: number, p: any) => sum + Math.round(p.price * 100) * p.quantity, 0);
+    const discount = hasCoupon ? Math.round(subtotal * body.couponPercent / 100) : 0;
+    const expected = subtotal - discount + feeCents;
+    if ((hasCoupon && discount !== body.couponDiscountCents) || expected !== Math.round(body.totalValue * 100))
+      errors.push("El total debe incluir los productos con sus descuentos y el envío completo.");
   }
   if (body.paymentMethod !== "Payphone" && body.paymentMethod !== "Transferencia" && body.paymentMethod !== RESERVA) {
     errors.push("paymentMethod debe ser 'Payphone', 'Transferencia' o 'Reserva'.");
@@ -305,14 +313,14 @@ async function notifySalesTeamWebOrder(order: any) {
 export async function createWebOrder(req: Request, res: Response, next: NextFunction) {
   try {
     const body = req.body;
-    const errors = validateWebOrderBody(body);
+    const errors = validateWebOrderBody(body, res.locals.storeSource);
     if (errors.length > 0) {
       res.status(HttpStatusCode.BadRequest).send({ message: "Datos del pedido web inválidos.", errors });
       return;
     }
 
     const externalId = String(body.externalId).trim();
-    const source = webOrderSource(body);
+    const source = res.locals.storeSource === "sucree" ? "sucree" : webOrderSource(body);
 
     const existing = await models.orders.findOne({ "webOrder.externalId": externalId }, { _id: 1 }).lean();
     if (existing) {

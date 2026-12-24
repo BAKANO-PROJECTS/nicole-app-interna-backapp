@@ -1,6 +1,7 @@
 import {registerWheel} from "../utils/wheel-payment";
 import { randomBytes } from "crypto";
 import { isDeliveryLine } from "../config/precio-final.config";
+import { requireDeliveryCharge } from "./delivery-charge.service";
 import axios from "axios";
 import { Types } from "mongoose";
 import { models } from "../models";
@@ -291,6 +292,10 @@ export async function completeClientLink(token: string, body: any) {
     );
   }
 
+  if (order.contificoSource === "sucree" && link.plannedType === "delivery") {
+    if (order.deliveryType !== "delivery") throw new CustomError("El pedido requiere entrega a domicilio.", 400);
+    requireDeliveryCharge(order);
+  }
   // La tienda valida sus horarios y la anticipación de la marca. Aquí se rechazan fechas pasadas.
   const date = str(body.date, 10);
   const time = str(body.time, 5);
